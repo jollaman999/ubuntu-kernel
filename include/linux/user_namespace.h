@@ -214,6 +214,7 @@ extern int uid_gid_map_insert_extent(struct uid_gid_map *map,
 extern int uid_gid_map_sort(struct uid_gid_map *map);
 #endif /* CONFIG_KUNIT */
 
+extern int unprivileged_userns_clone;
 #else
 
 static inline struct user_namespace *get_user_ns(struct user_namespace *ns)
