@@ -48,7 +48,7 @@ tap_timeout()
 		echo "timeout isn't supported for NOMMU"
 		$1
 	# Make sure tests will time out if utility is available.
-	elif [ -x /usr/bin/timeout ]; then
+	elif [ -x /usr/bin/timeout ] && [ $kselftest_timeout -gt 0 ] ; then
 		/usr/bin/timeout --foreground "$kselftest_timeout" \
 			/usr/bin/timeout "$kselftest_timeout" $1
 	else
