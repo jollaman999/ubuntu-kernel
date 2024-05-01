@@ -296,6 +296,8 @@ struct vxlan_dev {
 	struct net	  *net;		/* netns for packet i/o */
 	struct net_device *lowerdev;
 
+	struct ip_tunnel_fan fan;
+
 	struct timer_list age_timer;
 	spinlock_t	  hash_lock;
 	unsigned int	  addrcnt;
