@@ -6,18 +6,19 @@ The Ubuntu 26.10 (stonking) kernel with **arp_project** on top.
 
 | | |
 |---|---|
-| Base | Ubuntu `linux 7.3.0-6.6` (stonking-proposed), upstream `v7.3-rc4` |
+| Base | Ubuntu `linux 7.3.0-9.9` (stonking-proposed), upstream `v7.3-rc6` |
 | upstream stable | none yet; `v7.3` is not released |
-| Package version | `7.3.0-13.13`, so `uname -r` says `7.3.0-13-generic` |
+| Package version | `7.3.0-16.16`, so `uname -r` says `7.3.0-16-generic` |
 | Older line | the 7.2.x work is kept on the `linux-7.2` branch, ending at `7.2.3-11.11` |
-| Added | arp_project 2.5 |
+| Added | arp_project 2.7 |
 
 ## arp_project
 
-It keeps the default gateway from being moved to somebody else's hardware
-address. The gateway address is pinned down, and any attempt to move it is
-accepted only after a unicast ARP probe has told a real attack apart from a
-legitimate replacement.
+It keeps the gateways the routes go through from being moved to somebody
+else's hardware address: the default route's, and every other route's too,
+following the routing table. Each gateway address is pinned down, and any
+attempt to move it is accepted only after a unicast ARP probe has told a real
+attack apart from a legitimate replacement.
 
 The knobs live in `/sys/kernel/arp_project/`. `cat how_to_use` prints the
 manual; `how_to_use_ko` is the Korean one.
@@ -26,7 +27,8 @@ A gateway that does not answer from a single hardware address (an HA pair, a
 bonded link) is handled by `allow_multi_gw_hwaddr`. At the default `1`, a
 second address that answers a unicast probe sent to it is accepted as another
 port of the same gateway; at `0`, that second answer is treated as an attack
-and blocked.
+and blocked. Only a reply to a request this host sent is heard, and a second
+port that replies unasked is dropped again.
 
 Full documentation:
 
@@ -50,8 +52,8 @@ kernel has no `zfs.ko`.
   build from Launchpad or, failing that, from the apt sources on the build
   host. The version is set by `dkms_zfs_debpath` in
   `debian/rules.d/0-common-vars.mk`; change it there to move zfs forward.
-- The modules go to `/usr/lib/modules/7.3.0-13-generic/kernel/zfs/zfs/` in
-  `linux-main-modules-zfs-7.3.0-13-generic`.
+- The modules go to `/usr/lib/modules/7.3.0-16-generic/kernel/zfs/zfs/` in
+  `linux-main-modules-zfs-7.3.0-16-generic`.
 - If zfs fails to build, the whole kernel build stops. To build without zfs,
   pass both of these, so that `linux-modules` does not depend on a package
   that was never built:
@@ -59,6 +61,20 @@ kernel has no `zfs.ko`.
   ```sh
   env do_zfs=false do_linux_main_modules_depends=false ... fakeroot debian/rules binary-generic
   ```
+
+### v4l2loopback is built here too
+
+Since Ubuntu `7.3.0-8.8`, `linux-modules` on amd64 also `Depends` on
+`linux-main-modules-v4l2loopback-<version>`, so that v4l2loopback is in the
+default installation. It is built here the same way as zfs.
+
+- The source is `v4l2loopback-dkms_0.15.3-1ubuntu2_all.deb`, set by
+  `dkms_v4l2loopback_debpath` in `debian/rules.d/0-common-vars.mk`.
+- The module goes to
+  `/usr/lib/modules/7.3.0-16-generic/kernel/v4l2loopback/v4l2loopback/` in
+  `linux-main-modules-v4l2loopback-7.3.0-16-generic`. Only amd64 builds it.
+- `do_linux_main_modules_depends=false` drops this dependency together with
+  the zfs one. To build without it, pass `do_v4l2loopback=false` as well.
 
 ### ccache is used automatically
 
@@ -72,7 +88,7 @@ nothing changes.
 ## Building
 
 Building anywhere other than Ubuntu 26.10 is easier in a container. You need
-gcc 15, rustc 1.97, clang 21 and pahole 1.29 or newer.
+gcc 15, rustc 1.97, clang 22 and pahole 1.29 or newer.
 
 ```sh
 fakeroot debian/rules clean
@@ -102,11 +118,12 @@ idle and the compile runs at about half the speed, whatever `-j` is.
 ## Installing
 
 ```sh
-sudo dpkg -i linux-modules-7.3.0-13-generic_*.deb \
-             linux-main-modules-zfs-7.3.0-13-generic_*.deb \
-             linux-image-unsigned-7.3.0-13-generic_*.deb \
-             linux-headers-7.3.0-13_*.deb \
-             linux-headers-7.3.0-13-generic_*.deb
+sudo dpkg -i linux-modules-7.3.0-16-generic_*.deb \
+             linux-main-modules-zfs-7.3.0-16-generic_*.deb \
+             linux-main-modules-v4l2loopback-7.3.0-16-generic_*.deb \
+             linux-image-unsigned-7.3.0-16-generic_*.deb \
+             linux-headers-7.3.0-16_*.deb \
+             linux-headers-7.3.0-16-generic_*.deb
 ```
 
 With Secure Boot on, `linux-image-unsigned` will not boot.
@@ -114,7 +131,7 @@ With Secure Boot on, `linux-image-unsigned` will not boot.
 ### Secure Boot
 
 This tree does not produce a signed build. Stock Ubuntu's signed kernel
-(`linux-image-7.3.0-13-generic`) is made by a separate source (`linux-signed`)
+(`linux-image-7.3.0-16-generic`) is made by a separate source (`linux-signed`)
 that comes out of Canonical's signing service, so a kernel built here cannot
 be shipped that way. To run with Secure Boot on, you have two choices.
 
@@ -130,7 +147,7 @@ be shipped that way. To run with Secure Boot on, you have two choices.
                                   # manager comes up to confirm the enrolment
 
   sudo sbsign --key MOK.key --cert MOK.crt \
-      --output /boot/vmlinuz-7.3.0-13-generic /boot/vmlinuz-7.3.0-13-generic
+      --output /boot/vmlinuz-7.3.0-16-generic /boot/vmlinuz-7.3.0-16-generic
   ```
 
   Every newly installed kernel image has to be signed again.
