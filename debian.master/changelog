@@ -1,3 +1,9 @@
+linux-unstable (7.4.0-0.0) tenacious; urgency=medium
+
+  * Dummy entry; rename to unstable
+
+ -- Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>  Wed, 18 Nov 2026 15:32:59 +0200
+
 linux (7.3.0-10.10) stonking; urgency=medium
 
   * stonking/linux: 7.3.0-10.10 -proposed tracker (LP: #2171639)
