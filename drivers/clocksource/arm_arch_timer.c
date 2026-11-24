@@ -1095,6 +1095,7 @@ static bool __init has_broken_el2_vtimer(void)
 	 */
 	static const char * const broken_el2_vtimer[] __initconst = {
 		"brcm,bcm2712",
+		"brcm,bcm2712-d0",
 		NULL
 	};
 
