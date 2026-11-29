@@ -181,7 +181,19 @@ nothing changes.
 ## Building
 
 Building anywhere other than Ubuntu 26.10 is easier in a container. You need
-gcc 15, rustc 1.97, clang 22 and pahole 1.29 or newer.
+gcc 15, rustc 1.97, clang 22 and pahole 1.29 or newer. `docker/Dockerfile`
+makes an Ubuntu 26.10 image with all of these. Run it from the top of the
+tree. The directory above the tree is mounted too, because the packages are
+written there. The ccache mount is optional.
+
+```sh
+docker build -t arp-kdeb docker
+docker run --rm -it -u "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e CCACHE_DIR=/ccache -v "$HOME/.cache/ccache:/ccache" \
+    -v "$PWD/..:/build" -w "/build/$(basename "$PWD")" arp-kdeb
+```
+
+Inside it, or on Ubuntu 26.10 itself:
 
 ```sh
 fakeroot debian/rules clean
