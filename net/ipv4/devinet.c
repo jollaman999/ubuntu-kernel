@@ -314,7 +314,7 @@ static struct in_device *inetdev_init(struct net_device *dev)
 out:
 	return in_dev ?: ERR_PTR(err);
 out_free_parms:
-	neigh_parms_release(&arp_tbl, in_dev->arp_parms);
+	neigh_parms_release(tbl, in_dev->arp_parms);
 out_kfree:
 	kfree(in_dev);
 	in_dev = NULL;
