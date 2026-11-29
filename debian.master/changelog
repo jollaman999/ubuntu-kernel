@@ -1,3 +1,15 @@
+linux (7.4.0-2.2) stonking; urgency=medium
+
+  * Upstream v7.4-rc4, merged in as a merge commit over Ubuntu's
+    linux-unstable 7.4.0-1.1 (v7.4-rc3), with the arp_project changes
+    picked on top
+    - arp: look a gateway up in the table of its own namespace, since
+      7.4 gives every network namespace its own ARP table
+  * The source is named linux again, so the packages keep their usual
+    names (linux-headers-7.4.0-2 rather than linux-unstable-headers-...)
+
+ -- jollaman999 <admin@jollaman999.com>  Sun, 29 Nov 2026 19:45:33 +0900
+
 linux-unstable (7.4.0-1.1) tenacious; urgency=medium
 
   * tenacious/linux-unstable: 7.4.0-1.1 -proposed tracker (LP: #2174842)
