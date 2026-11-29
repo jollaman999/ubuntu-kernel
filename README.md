@@ -132,10 +132,19 @@ Ubuntu makes this a `Depends` rather than a `Recommends` for a reason. The
 installer offers root-on-ZFS, and such a system will not boot at all if the
 kernel has no `zfs.ko`.
 
-- The source is `zfs-dkms_2.4.4-1ubuntu3_all.deb`, downloaded during the
+- The source is `zfs-dkms_2.4.4-1ubuntu5_all.deb`, downloaded during the
   build from Launchpad or, failing that, from the apt sources on the build
   host. The version is set by `dkms_zfs_debpath` in
   `debian/rules.d/0-common-vars.mk`; change it there to move zfs forward.
+- zfs 2.4.4 does not build against Linux 7.4 as released. The patches in
+  `debian/dkms-patches/zfs/` are applied to its source before the build, and
+  its `configure` is generated again because they change `config/*.m4`.
+  Four come from the open OpenZFS pull request
+  [#19507](https://github.com/openzfs/zfs/pull/19507) "Linux 7.4 compat".
+  The fifth makes zfs follow the `const struct mnt_idmap` that 7.4 passes to
+  inode and xattr callbacks; the pull request does this against code that
+  2.4.4 does not have yet. Drop the patches once a zfs-dkms that supports 7.4
+  is out.
 - The modules go to `/usr/lib/modules/7.4.0-2-generic/kernel/zfs/zfs/` in
   `linux-main-modules-zfs-7.4.0-2-generic`.
 - If zfs fails to build, the whole kernel build stops. To build without zfs,
