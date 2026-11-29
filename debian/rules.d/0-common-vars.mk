@@ -85,7 +85,7 @@ all_standalone_dkms_modules	+= zfs
 dkms_zfs_archs			:= amd64 arm64 ppc64el s390x
 dkms_zfs_pkg_name		:= linux-main-modules-zfs-$(abi_release)
 dkms_zfs_subdir			:= kernel/zfs
-dkms_zfs_debpath		:= pool/universe/z/zfs-linux/zfs-dkms_2.4.4-1ubuntu3_all.deb
+dkms_zfs_debpath		:= pool/universe/z/zfs-linux/zfs-dkms_2.4.4-1ubuntu5_all.deb
 
 # v4l2loopback, built from v4l2loopback-dkms the same way and for the same
 # reason. Build without it with

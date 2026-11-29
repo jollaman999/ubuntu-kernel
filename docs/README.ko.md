@@ -123,10 +123,18 @@ flowchart TD
 있다. 설치관리자가 root-on-ZFS 를 제공하고, 그런 시스템은 커널에
 `zfs.ko` 가 없으면 부팅 자체가 안 된다.
 
-- 소스는 `zfs-dkms_2.4.4-1ubuntu3_all.deb` 다. 빌드 중에 Launchpad 에서,
+- 소스는 `zfs-dkms_2.4.4-1ubuntu5_all.deb` 다. 빌드 중에 Launchpad 에서,
   안 되면 빌드 머신의 apt 저장소에서 받는다. 버전은
   `debian/rules.d/0-common-vars.mk` 의 `dkms_zfs_debpath` 가 정한다. zfs 를
   올리려면 거기를 고친다.
+- zfs 2.4.4 는 그대로는 Linux 7.4 에서 빌드되지 않는다.
+  `debian/dkms-patches/zfs/` 의 패치를 빌드 전에 zfs 소스에 붙이고, 패치가
+  `config/*.m4` 를 바꾸므로 `configure` 를 다시 만든다. 넷은 아직 열려 있는
+  OpenZFS PR [#19507](https://github.com/openzfs/zfs/pull/19507)
+  "Linux 7.4 compat" 에서 가져왔다. 다섯째는 7.4 가 inode·xattr 콜백에
+  `const struct mnt_idmap` 을 넘기는 것을 zfs 가 따르게 한다. PR 은 이것을
+  2.4.4 에 아직 없는 코드 위에서 하기 때문에 2.4.4 에 맞게 새로 썼다. 7.4 를
+  지원하는 zfs-dkms 가 나오면 이 패치들을 뺀다.
 - 모듈은 `linux-main-modules-zfs-7.4.0-2-generic` 의
   `/usr/lib/modules/7.4.0-2-generic/kernel/zfs/zfs/` 에 들어간다.
 - zfs 빌드가 실패하면 커널 빌드 전체가 멈춘다. zfs 없이 빌드하려면 아래 둘을

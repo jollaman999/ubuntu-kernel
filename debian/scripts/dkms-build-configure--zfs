@@ -22,3 +22,20 @@ if [ -n "$dbgpkgdir" ]; then
 	echo 'ZFS_DKMS_DISABLE_STRIP=yes'   >>"$pkg_cfg"
 	sed -i "s,^\(PACKAGE_CONFIG=\).*,\1$pkg_cfg," $dkms_conf
 fi
+
+# Patches for kernels this zfs release does not support yet, kept in
+# debian/dkms-patches/zfs. They may touch config/*.m4, so configure is
+# generated again after applying them.
+zfs_src="$(dirname "$dkms_conf")"
+regen=
+for patch in "$srcdir"/debian/dkms-patches/zfs/*.patch
+do
+	[ -e "$patch" ] || continue
+	echo "II: applying zfs patch $(basename "$patch")"
+	patch -d "$zfs_src" -p1 --forward --batch --quiet <"$patch"
+	regen=y
+done
+if [ -n "$regen" ]; then
+	echo "II: regenerating zfs configure"
+	(cd "$zfs_src" && ./autogen.sh >/dev/null)
+fi
