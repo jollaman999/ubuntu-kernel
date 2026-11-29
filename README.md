@@ -184,7 +184,10 @@ Building anywhere other than Ubuntu 26.10 is easier in a container. You need
 gcc 15, rustc 1.97, clang 22 and pahole 1.29 or newer. `docker/Dockerfile`
 makes an Ubuntu 26.10 image with all of these. Run it from the top of the
 tree. The directory above the tree is mounted too, because the packages are
-written there. The ccache mount is optional.
+written there. The ccache mount is optional. Inside the container ccache
+reads its settings from `/ccache/ccache.conf`, so its size limit is the
+default 5 GB until you run `ccache -M 20G` in the container once. The limit
+is kept in that file and applies to later runs.
 
 ```sh
 docker build -t arp-kdeb docker
