@@ -1978,7 +1978,7 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	 * entry, so only a valid entry may count; otherwise the address just
 	 * blocked could become the protected one after clear_gw_hwaddr.
 	 */
-	n = neigh_lookup(&arp_tbl, &gw, dev);
+	n = ipv4_neigh_lookup(dev, &gw);
 	if (n) {
 		if ((READ_ONCE(n->nud_state) & NUD_VALID) &&
 		    memchr_inv(n->ha, 0, dev->addr_len)) {
@@ -2375,7 +2375,7 @@ static bool arp_gw_is_protected(const struct net_device *dev,
 static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 			      const unsigned char *hwaddr)
 {
-	struct neighbour *n = neigh_lookup(&arp_tbl, &gw, dev);
+	struct neighbour *n = ipv4_neigh_lookup(dev, &gw);
 	unsigned char ha[MAX_ADDR_LEN];
 
 	if (!n)
@@ -2422,7 +2422,7 @@ static void arp_gw_report_request(struct net_device *dev, __be32 gw,
 	if (sip == gw)
 		return;
 
-	n = neigh_lookup(&arp_tbl, &gw, dev);
+	n = ipv4_neigh_lookup(dev, &gw);
 	if (!n)
 		return;
 
