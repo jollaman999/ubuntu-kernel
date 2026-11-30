@@ -2749,6 +2749,7 @@ CONFIG_CC_OPT_STRICT_FLEX_ARRAYS                policy<{'amd64': '"-fstrict-flex
 CONFIG_CC_OPT_WENUM_CONVERSION                  policy<{'amd64': '"-Wenum-conversion"', 'arm64': '"-Wenum-conversion"', 'armhf': '"-Wenum-conversion"', 'ppc64el': '"-Wenum-conversion"', 'riscv64': '"-Wenum-conversion"', 's390x': '"-Wenum-conversion"'}>
 CONFIG_CC_OPT_WERROR_DESIGNATED_INIT            policy<{'amd64': '"-Werror=designated-init"', 'arm64': '"-Werror=designated-init"', 'armhf': '"-Werror=designated-init"', 'ppc64el': '"-Werror=designated-init"', 'riscv64': '"-Werror=designated-init"', 's390x': '"-Werror=designated-init"'}>
 CONFIG_CC_OPT_WNO_ADDRESS_OF_PACKED_MEMBER      policy<{'amd64': '"-Wno-address-of-packed-member"', 'arm64': '"-Wno-address-of-packed-member"', 'armhf': '"-Wno-address-of-packed-member"', 'ppc64el': '"-Wno-address-of-packed-member"', 'riscv64': '"-Wno-address-of-packed-member"', 's390x': '"-Wno-address-of-packed-member"'}>
+CONFIG_CC_OPT_WNO_CONSTANT_LOGICAL_OPERAND      policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_WNO_DANGLING_POINTER              policy<{'amd64': '"-Wno-dangling-pointer"', 'arm64': '"-Wno-dangling-pointer"', 'armhf': '"-Wno-dangling-pointer"', 'ppc64el': '"-Wno-dangling-pointer"', 'riscv64': '"-Wno-dangling-pointer"', 's390x': '"-Wno-dangling-pointer"'}>
 CONFIG_CC_OPT_WNO_DEFAULT_CONST_INIT_UNSAFE     policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_WNO_FORMAT_OVERFLOW               policy<{'amd64': '"-Wno-format-overflow"', 'arm64': '"-Wno-format-overflow"', 'armhf': '"-Wno-format-overflow"', 'ppc64el': '"-Wno-format-overflow"', 'riscv64': '"-Wno-format-overflow"', 's390x': '"-Wno-format-overflow"'}>
@@ -10628,7 +10629,7 @@ CONFIG_PHY_FSL_LYNX_10G                         policy<{'arm64': 'm'}>
 CONFIG_PHY_FSL_LYNX_28G                         policy<{'arm64': 'm'}>
 CONFIG_PHY_FSL_LYNX_CORE                        policy<{'arm64': 'm'}>
 CONFIG_PHY_FSL_SAMSUNG_HDMI_PHY                 policy<{'arm64': 'm', 'armhf': 'n'}>
-CONFIG_PHY_GOOGLE_USB                           policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
+CONFIG_PHY_GOOGLE_USB                           policy<{'amd64': '-', 'arm64': 'm', 'armhf': '-', 'ppc64el': '-', 'riscv64': '-'}>
 CONFIG_PHY_HI3660_USB                           policy<{'arm64': 'm'}>
 CONFIG_PHY_HI3670_PCIE                          policy<{'arm64': 'm'}>
 CONFIG_PHY_HI3670_USB                           policy<{'arm64': 'm'}>
@@ -16748,10 +16749,6 @@ CONFIG_VMCP                                     policy<{'s390x': 'y'}>
 CONFIG_VMCP_CMA_SIZE                            policy<{'s390x': '4'}>
 CONFIG_VMD                                      policy<{'amd64': 'm'}>
 CONFIG_VMEMMAP_OPTIMIZATION                     policy<{'amd64': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
-CONFIG_VME_BUS                                  policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': '-'}>
-CONFIG_VME_FAKE                                 policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
-CONFIG_VME_TSI148                               policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
-CONFIG_VME_USER                                 policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
 CONFIG_VMGENID                                  policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': 'm'}>
 CONFIG_VMLINUX_MAP                              policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_VMLOGRDR                                 policy<{'s390x': 'm'}>
