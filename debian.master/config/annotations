@@ -2030,7 +2030,7 @@ CONFIG_AS_HAS_OPTION_ARCH                       policy<{'riscv64': 'y'}>
 CONFIG_AS_HAS_SME                               policy<{'arm64': 'y'}>
 CONFIG_AS_HAS_ULEB128                           policy<{'riscv64': 'y'}>
 CONFIG_AS_IS_GNU                                policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
-CONFIG_AS_VERSION                               policy<{'amd64': '24700', 'arm64': '24700', 'armhf': '24700', 'ppc64el': '24700', 'riscv64': '24700', 's390x': '24700'}>
+CONFIG_AS_VERSION                               policy<{'amd64': '24750', 'arm64': '24750', 'armhf': '24750', 'ppc64el': '24750', 'riscv64': '24750', 's390x': '24750'}>
 CONFIG_AS_WRUSS                                 policy<{'amd64': 'y'}>
 CONFIG_AT76C50X_USB                             policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
 CONFIG_AT803X_PHY                               policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
@@ -2701,7 +2701,9 @@ CONFIG_CC_HAS_AUTO_VAR_INIT_ZERO                policy<{'amd64': 'y', 'arm64': '
 CONFIG_CC_HAS_AUTO_VAR_INIT_ZERO_BARE           policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_CC_HAS_BRANCH_PROT_PAC_RET               policy<{'arm64': 'y'}>
 CONFIG_CC_HAS_BRANCH_PROT_PAC_RET_BTI           policy<{'arm64': 'y'}>
+CONFIG_CC_HAS_BUILTIN_FFS                       policy<{'s390x': 'y'}>
 CONFIG_CC_HAS_COUNTED_BY                        policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
+CONFIG_CC_HAS_COUNTED_BY_PTR                    policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_CC_HAS_ELFV2                             policy<{'ppc64el': 'y'}>
 CONFIG_CC_HAS_ENTRY_PADDING                     policy<{'amd64': 'y'}>
 CONFIG_CC_HAS_IBT                               policy<{'amd64': 'y'}>
@@ -2720,6 +2722,7 @@ CONFIG_CC_HAS_PREFIXED                          policy<{'ppc64el': 'y'}>
 CONFIG_CC_HAS_RETURN_THUNK                      policy<{'amd64': 'y'}>
 CONFIG_CC_HAS_SANE_FUNCTION_ALIGNMENT           policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_CC_HAS_SLS                               policy<{'amd64': 'y'}>
+CONFIG_CC_HAS_STACKPROTECTOR_GLOBAL             policy<{'s390x': 'y'}>
 CONFIG_CC_HAS_UBSAN_BOUNDS_STRICT               policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 's390x': 'y'}>
 CONFIG_CC_HAS_WORKING_NOSANITIZE_ADDRESS        policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_CC_HAS_WSTRINGOP_OVERFLOW                policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
@@ -2737,7 +2740,7 @@ CONFIG_CC_OPTIMIZE_FOR_SIZE                     policy<{'amd64': 'n', 'arm64': '
 CONFIG_CC_OPT_ALLOW_STORE_DATA_RACES_PARAM      policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_CF_PROTECTION_BRANCH              policy<{'amd64': '"-fcf-protection=branch -fno-jump-tables"'}>
 CONFIG_CC_OPT_CF_PROTECTION_NONE                policy<{'amd64': '"-fcf-protection=none"'}>
-CONFIG_CC_OPT_DIAGNOSTICS_SHOW_CONTEXT          policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
+CONFIG_CC_OPT_DIAGNOSTICS_SHOW_CONTEXT          policy<{'amd64': '"-fdiagnostics-show-context=2"', 'arm64': '"-fdiagnostics-show-context=2"', 'armhf': '"-fdiagnostics-show-context=2"', 'ppc64el': '"-fdiagnostics-show-context=2"', 'riscv64': '"-fdiagnostics-show-context=2"', 's390x': '"-fdiagnostics-show-context=2"'}>
 CONFIG_CC_OPT_DIAGNOSTICS_SHOW_INLINING_CHAIN   policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_FALIGN_JUMPS                      policy<{'amd64': '"-falign-jumps=1"'}>
 CONFIG_CC_OPT_FALIGN_LOOPS                      policy<{'amd64': '"-falign-loops=1"'}>
@@ -2749,6 +2752,7 @@ CONFIG_CC_OPT_STRICT_FLEX_ARRAYS                policy<{'amd64': '"-fstrict-flex
 CONFIG_CC_OPT_WENUM_CONVERSION                  policy<{'amd64': '"-Wenum-conversion"', 'arm64': '"-Wenum-conversion"', 'armhf': '"-Wenum-conversion"', 'ppc64el': '"-Wenum-conversion"', 'riscv64': '"-Wenum-conversion"', 's390x': '"-Wenum-conversion"'}>
 CONFIG_CC_OPT_WERROR_DESIGNATED_INIT            policy<{'amd64': '"-Werror=designated-init"', 'arm64': '"-Werror=designated-init"', 'armhf': '"-Werror=designated-init"', 'ppc64el': '"-Werror=designated-init"', 'riscv64': '"-Werror=designated-init"', 's390x': '"-Werror=designated-init"'}>
 CONFIG_CC_OPT_WNO_ADDRESS_OF_PACKED_MEMBER      policy<{'amd64': '"-Wno-address-of-packed-member"', 'arm64': '"-Wno-address-of-packed-member"', 'armhf': '"-Wno-address-of-packed-member"', 'ppc64el': '"-Wno-address-of-packed-member"', 'riscv64': '"-Wno-address-of-packed-member"', 's390x': '"-Wno-address-of-packed-member"'}>
+CONFIG_CC_OPT_WNO_CONSTANT_LOGICAL_OPERAND      policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_WNO_DANGLING_POINTER              policy<{'amd64': '"-Wno-dangling-pointer"', 'arm64': '"-Wno-dangling-pointer"', 'armhf': '"-Wno-dangling-pointer"', 'ppc64el': '"-Wno-dangling-pointer"', 'riscv64': '"-Wno-dangling-pointer"', 's390x': '"-Wno-dangling-pointer"'}>
 CONFIG_CC_OPT_WNO_DEFAULT_CONST_INIT_UNSAFE     policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_WNO_FORMAT_OVERFLOW               policy<{'amd64': '"-Wno-format-overflow"', 'arm64': '"-Wno-format-overflow"', 'armhf': '"-Wno-format-overflow"', 'ppc64el': '"-Wno-format-overflow"', 'riscv64': '"-Wno-format-overflow"', 's390x': '"-Wno-format-overflow"'}>
@@ -2759,7 +2763,7 @@ CONFIG_CC_OPT_WNO_STRINGOP_TRUNCATION           policy<{'amd64': '"-Wno-stringop
 CONFIG_CC_OPT_WNO_UNTERMINATED_STRING_INITIALIZATION policy<{'amd64': '"-Wno-unterminated-string-initialization"', 'arm64': '"-Wno-unterminated-string-initialization"', 'armhf': '"-Wno-unterminated-string-initialization"', 'ppc64el': '"-Wno-unterminated-string-initialization"', 'riscv64': '"-Wno-unterminated-string-initialization"', 's390x': '"-Wno-unterminated-string-initialization"'}>
 CONFIG_CC_OPT_WVLA_LARGER_THAN                  policy<{'amd64': '"-Wvla-larger-than=1"', 'arm64': '"-Wvla-larger-than=1"', 'armhf': '"-Wvla-larger-than=1"', 'ppc64el': '"-Wvla-larger-than=1"', 'riscv64': '"-Wvla-larger-than=1"', 's390x': '"-Wvla-larger-than=1"'}>
 CONFIG_CC_OPT_ZERO_INIT_PADDING_BITS            policy<{'amd64': '"-fzero-init-padding-bits=all"', 'arm64': '"-fzero-init-padding-bits=all"', 'armhf': '"-fzero-init-padding-bits=all"', 'ppc64el': '"-fzero-init-padding-bits=all"', 'riscv64': '"-fzero-init-padding-bits=all"', 's390x': '"-fzero-init-padding-bits=all"'}>
-CONFIG_CC_VERSION_TEXT                          policy<{'amd64': '"x86_64-linux-gnu-gcc (Ubuntu 15.3.0-6ubuntu1) 15.3.0"', 'arm64': '"aarch64-linux-gnu-gcc (Ubuntu 15.3.0-4ubuntu1) 15.3.0"', 'armhf': '"arm-linux-gnueabihf-gcc (Ubuntu 15.3.0-4ubuntu1) 15.3.0"', 'ppc64el': '"powerpc64le-linux-gnu-gcc (Ubuntu 15.3.0-4ubuntu1) 15.3.0"', 'riscv64': '"riscv64-linux-gnu-gcc (Ubuntu 15.3.0-4ubuntu1) 15.3.0"', 's390x': '"s390x-linux-gnu-gcc (Ubuntu 15.3.0-4ubuntu1) 15.3.0"'}>
+CONFIG_CC_VERSION_TEXT                          policy<{'amd64': '"x86_64-linux-gnu-gcc (Ubuntu 16.2.0-8ubuntu1) 16.2.0"', 'arm64': '"aarch64-linux-gnu-gcc (Ubuntu 16.2.0-8ubuntu1) 16.2.0"', 'armhf': '"arm-linux-gnueabihf-gcc (Ubuntu 16.2.0-8ubuntu1) 16.2.0"', 'ppc64el': '"powerpc64le-linux-gnu-gcc (Ubuntu 16.2.0-8ubuntu1) 16.2.0"', 'riscv64': '"riscv64-linux-gnu-gcc (Ubuntu 16.2.0-8ubuntu1) 16.2.0"', 's390x': '"s390x-linux-gnu-gcc (Ubuntu 16.2.0-8ubuntu1) 16.2.0"'}>
 CONFIG_CDNS_I3C_MASTER                          policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
 CONFIG_CDROM                                    policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_CDX_BUS                                  policy<{'arm64': 'y'}>
@@ -5704,7 +5708,7 @@ CONFIG_GCC10_NO_ARRAY_BOUNDS                    policy<{'amd64': 'y', 'arm64': '
 CONFIG_GCC_NO_STRINGOP_OVERFLOW                 policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_GCC_SUPPORTS_DYNAMIC_FTRACE              policy<{'riscv64': 'y'}>
 CONFIG_GCC_SUPPORTS_DYNAMIC_FTRACE_WITH_ARGS    policy<{'arm64': 'y'}>
-CONFIG_GCC_VERSION                              policy<{'amd64': '150300', 'arm64': '150300', 'armhf': '150300', 'ppc64el': '150300', 'riscv64': '150300', 's390x': '150300'}>
+CONFIG_GCC_VERSION                              policy<{'amd64': '160200', 'arm64': '160200', 'armhf': '160200', 'ppc64el': '160200', 'riscv64': '160200', 's390x': '160200'}>
 CONFIG_GCOV_KERNEL                              policy<{'amd64': 'n', 'arm64': 'n', 'armhf': 'n', 'ppc64el': 'n', 'riscv64': 'n', 's390x': 'n'}>
 CONFIG_GDB_SCRIPTS                              policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_GEHC_PMC_ADC                             policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
@@ -6226,7 +6230,7 @@ CONFIG_HAVE_SHARED_GPIOS                        policy<{'arm64': 'y'}>
 CONFIG_HAVE_SINGLE_FTRACE_DIRECT_OPS            policy<{'amd64': 'y'}>
 CONFIG_HAVE_SMP                                 policy<{'armhf': 'y'}>
 CONFIG_HAVE_SOFTIRQ_ON_OWN_STACK                policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
-CONFIG_HAVE_STACKPROTECTOR                      policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
+CONFIG_HAVE_STACKPROTECTOR                      policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_HAVE_STACK_VALIDATION                    policy<{'amd64': 'y'}>
 CONFIG_HAVE_STATIC_CALL                         policy<{'amd64': 'y'}>
 CONFIG_HAVE_STATIC_CALL_INLINE                  policy<{'amd64': 'y'}>
@@ -7949,7 +7953,7 @@ CONFIG_LD_OPT_FORCE_GROUP_ALLOCATION            policy<{'amd64': '"--force-group
 CONFIG_LD_OPT_NO_WARN_RWX_SEGMENTS              policy<{'amd64': '"--no-warn-rwx-segments"', 'arm64': '"--no-warn-rwx-segments"', 'armhf': '"--no-warn-rwx-segments"', 'ppc64el': '"--no-warn-rwx-segments"', 'riscv64': '"--no-warn-rwx-segments"', 's390x': '"--no-warn-rwx-segments"'}>
 CONFIG_LD_ORPHAN_WARN                           policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_LD_ORPHAN_WARN_LEVEL                     policy<{'amd64': '"warn"', 'arm64': '"warn"', 'armhf': '"warn"', 'ppc64el': '"warn"', 'riscv64': '"warn"', 's390x': '"warn"'}>
-CONFIG_LD_VERSION                               policy<{'amd64': '24700', 'arm64': '24700', 'armhf': '24700', 'ppc64el': '24700', 'riscv64': '24700', 's390x': '24700'}>
+CONFIG_LD_VERSION                               policy<{'amd64': '24750', 'arm64': '24750', 'armhf': '24750', 'ppc64el': '24750', 'riscv64': '24750', 's390x': '24750'}>
 CONFIG_LEDS_88PM860X                            policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
 CONFIG_LEDS_AAEON                               policy<{'amd64': 'm'}>
 CONFIG_LEDS_AAT1290                             policy<{'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
@@ -10628,7 +10632,7 @@ CONFIG_PHY_FSL_LYNX_10G                         policy<{'arm64': 'm'}>
 CONFIG_PHY_FSL_LYNX_28G                         policy<{'arm64': 'm'}>
 CONFIG_PHY_FSL_LYNX_CORE                        policy<{'arm64': 'm'}>
 CONFIG_PHY_FSL_SAMSUNG_HDMI_PHY                 policy<{'arm64': 'm', 'armhf': 'n'}>
-CONFIG_PHY_GOOGLE_USB                           policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
+CONFIG_PHY_GOOGLE_USB                           policy<{'amd64': '-', 'arm64': 'm', 'armhf': '-', 'ppc64el': '-', 'riscv64': '-'}>
 CONFIG_PHY_HI3660_USB                           policy<{'arm64': 'm'}>
 CONFIG_PHY_HI3670_PCIE                          policy<{'arm64': 'm'}>
 CONFIG_PHY_HI3670_USB                           policy<{'arm64': 'm'}>
@@ -13074,7 +13078,7 @@ CONFIG_SENSORS_LTC4260                          policy<{'amd64': 'm', 'arm64': '
 CONFIG_SENSORS_LTC4261                          policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
 CONFIG_SENSORS_LTC4282                          policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
 CONFIG_SENSORS_LTC4283                          policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
-CONFIG_SENSORS_LTC4286                          policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
+CONFIG_SENSORS_LTC4286                          policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
 CONFIG_SENSORS_LX1308                           policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
 CONFIG_SENSORS_MACSMC_HWMON                     policy<{'arm64': 'm'}>
 CONFIG_SENSORS_MAX1111                          policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
@@ -14845,9 +14849,9 @@ CONFIG_SSFDC                                    policy<{'amd64': 'm', 'arm64': '
 CONFIG_SSIF_IPMI_BMC                            policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm'}>
 CONFIG_STACKDEPOT                               policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_STACKDEPOT_MAX_FRAMES                    policy<{'amd64': '64', 'arm64': '64', 'armhf': '64', 'ppc64el': '64', 'riscv64': '64', 's390x': '64'}>
-CONFIG_STACKPROTECTOR                           policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
+CONFIG_STACKPROTECTOR                           policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_STACKPROTECTOR_PER_TASK                  policy<{'arm64': 'y', 'armhf': 'y', 'riscv64': 'y'}>
-CONFIG_STACKPROTECTOR_STRONG                    policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
+CONFIG_STACKPROTECTOR_STRONG                    policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_STACKTRACE                               policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_STACKTRACE_BUILD_ID                      policy<{'amd64': 'n', 'arm64': 'n', 'armhf': 'n', 'ppc64el': 'n', 'riscv64': 'n', 's390x': 'n'}>
 CONFIG_STACKTRACE_SUPPORT                       policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
@@ -15387,7 +15391,7 @@ CONFIG_TOOLCHAIN_HAS_ZBB                        policy<{'riscv64': 'y'}>
 CONFIG_TOOLCHAIN_HAS_ZBC                        policy<{'riscv64': 'y'}>
 CONFIG_TOOLCHAIN_HAS_ZBKB                       policy<{'riscv64': 'y'}>
 CONFIG_TOOLCHAIN_NEEDS_EXPLICIT_ZICSR_ZIFENCEI  policy<{'riscv64': 'y'}>
-CONFIG_TOOLS_SUPPORT_RELR                       policy<{'amd64': 'y', 'arm64': 'y', 'ppc64el': 'y'}>
+CONFIG_TOOLS_SUPPORT_RELR                       policy<{'amd64': 'y', 'arm64': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
 CONFIG_TOPSTAR_LAPTOP                           policy<{'amd64': 'm'}>
 CONFIG_TOSHIBA_BT_RFKILL                        policy<{'amd64': 'm'}>
 CONFIG_TOSHIBA_HAPS                             policy<{'amd64': 'm'}>
@@ -16748,10 +16752,6 @@ CONFIG_VMCP                                     policy<{'s390x': 'y'}>
 CONFIG_VMCP_CMA_SIZE                            policy<{'s390x': '4'}>
 CONFIG_VMD                                      policy<{'amd64': 'm'}>
 CONFIG_VMEMMAP_OPTIMIZATION                     policy<{'amd64': 'y', 'ppc64el': 'y', 'riscv64': 'y'}>
-CONFIG_VME_BUS                                  policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': '-'}>
-CONFIG_VME_FAKE                                 policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
-CONFIG_VME_TSI148                               policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
-CONFIG_VME_USER                                 policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': '-'}>
 CONFIG_VMGENID                                  policy<{'amd64': 'm', 'arm64': 'm', 'armhf': 'm', 'ppc64el': 'm', 'riscv64': 'm', 's390x': 'm'}>
 CONFIG_VMLINUX_MAP                              policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_VMLOGRDR                                 policy<{'s390x': 'm'}>
