@@ -1,3 +1,10 @@
+linux (7.4.0-3.3) stonking; urgency=medium
+
+  * Upstream v7.4-rc5, merged in as a merge commit over v7.4-rc4, with
+    the arp_project changes picked on top again
+
+ -- jollaman999 <admin@jollaman999.com>  Mon, 30 Nov 2026 21:45:51 +0900
+
 linux (7.4.0-2.2) stonking; urgency=medium
 
   * Upstream v7.4-rc4, merged in as a merge commit over Ubuntu's
