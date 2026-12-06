@@ -362,6 +362,7 @@ static void arp_print_info(struct net_device *dev, struct arphdr *arp,
 	unsigned char *arp_ptr;
 	unsigned char *sha, *tha = NULL;
 	unsigned char *sip, *tip;
+	const char *op;
 
 	arp_ptr = (unsigned char *)(arp + 1);
 	sha = arp_ptr;
@@ -379,26 +380,34 @@ static void arp_print_info(struct net_device *dev, struct arphdr *arp,
 	}
 	tip = arp_ptr;
 
-	pr_info(ARP_PROJECT "%s - =============== ARP Info ===============\n",
-		__func__);
-	pr_info(ARP_PROJECT "%s - %s dev_addr: %*phC\n", __func__,
-		is_send ? "Sending" : "Received", dev->addr_len, dev->dev_addr);
-
 	if (arp->ar_op == htons(ARPOP_REQUEST))
-		pr_info(ARP_PROJECT "%s - Operation: Request(1)\n", __func__);
+		op = "request";
 	else if (arp->ar_op == htons(ARPOP_REPLY))
-		pr_info(ARP_PROJECT "%s - Operation: Reply(2)\n", __func__);
-
-	pr_info(ARP_PROJECT "%s - Sender HW: %*phC\n", __func__,
-		dev->addr_len, sha);
-	pr_info(ARP_PROJECT "%s - Sender IP: %pI4\n", __func__, sip);
-	if (tha)
-		pr_info(ARP_PROJECT "%s - Target HW: %*phC\n", __func__,
-			dev->addr_len, tha);
+		op = "reply";
 	else
-		pr_info(ARP_PROJECT "%s - Target HW: none\n", __func__);
-	pr_info(ARP_PROJECT "%s - Target IP: %pI4\n", __func__, tip);
+		op = "other";
+
+	/*
+	 * One line per packet: separate lines from packets printed on two
+	 * CPUs at once would interleave and could no longer be told apart.
+	 */
+	if (tha)
+		pr_info(ARP_PROJECT "%s - %s %s on %s (%*phC): sender %*phC %pI4, target %*phC %pI4\n",
+			__func__, is_send ? "sending" : "received", op,
+			dev->name, dev->addr_len, dev->dev_addr,
+			dev->addr_len, sha, sip, dev->addr_len, tha, tip);
+	else
+		pr_info(ARP_PROJECT "%s - %s %s on %s (%*phC): sender %*phC %pI4, target none %pI4\n",
+			__func__, is_send ? "sending" : "received", op,
+			dev->name, dev->addr_len, dev->dev_addr,
+			dev->addr_len, sha, sip, tip);
 }
+
+/*
+ * print_arp_info's own budget. Taking net_ratelimit()'s would let a flood
+ * of ARP use up what every other networking message in the kernel shares.
+ */
+static DEFINE_RATELIMIT_STATE(arp_print_rs, 5 * HZ, 10);
 
 /* Create and send an arp packet. */
 static void arp_send_dst(int type, int ptype, __be32 dest_ip,
@@ -422,10 +431,10 @@ static void arp_send_dst(int type, int ptype, __be32 dest_ip,
 	/*
 	 * arp_project
 	 *
-	 * One rate limit check for the whole packet, so a flood of ARP
-	 * fills the log with a few whole packets rather than many cut ones.
+	 * One rate limit check per packet, so a flood of ARP leaves a few
+	 * packets in the log rather than thousands.
 	 */
-	if (arp_project_enable && print_arp_info && net_ratelimit())
+	if (arp_project_enable && print_arp_info && __ratelimit(&arp_print_rs))
 		arp_print_info(dev, arp_hdr(skb), 1);
 
 	skb_dst_set(skb, dst_clone(dst));
@@ -2882,8 +2891,9 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		return false;
 
 	if (print_info)
-		pr_info(ARP_PROJECT "%s - Gateway IP: %pI4\n", __func__,
-			rec ? &sip : &tip);
+		pr_info(ARP_PROJECT "%s - gateway %pI4 on %s, sender %*phC\n",
+			__func__, rec ? &sip : &tip, dev->name,
+			dev->addr_len, sha);
 
 	trusted = arp_sha_matches_link(skb, sha);
 
@@ -3149,13 +3159,12 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	/*
 	 * arp_project
 	 *
-	 * Anyone on the link can send ARP as fast as they like, and every
-	 * packet would otherwise print seven or eight lines. The rate limit
-	 * is checked once here for the whole packet, and the answer also
-	 * covers the line arp_gw_check() adds, so a packet is printed
-	 * whole or not at all.
+	 * Anyone on the link can send ARP as fast as they like. The rate
+	 * limit is checked once here for the packet, and the answer also
+	 * covers the line arp_gw_check() adds, so a packet's gateway line
+	 * only comes with the packet's own line.
 	 */
-	if (arp_project_enable && print_arp_info && net_ratelimit()) {
+	if (arp_project_enable && print_arp_info && __ratelimit(&arp_print_rs)) {
 		print_info = true;
 		arp_print_info(dev, arp, 0);
 	}
