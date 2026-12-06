@@ -1,3 +1,14 @@
+linux (7.4.0-4.4) stonking; urgency=medium
+
+  * arp_project 4.1: a further port's unasked reply from another link
+    source is kept off the ARP table, a gateway entry moved while its
+    route was away or protection was off is failed, clear_gw_hwaddr
+    fails the gateways' entries too, a replaced gateway's further ports
+    are forgotten, log lines name the device and the gateway, and the
+    verdicts get tracepoints and /proc/net/netstat counters
+
+ -- jollaman999 <admin@jollaman999.com>  Sun, 06 Dec 2026 21:45:59 +0900
+
 linux (7.4.0-3.3) stonking; urgency=medium
 
   * Upstream v7.4-rc5, merged in as a merge commit over v7.4-rc4, with
