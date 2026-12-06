@@ -91,7 +91,9 @@ and ``ignore_gw_update_by_reply`` are set, see `Switches`_::
      ARP table holds a valid gateway entry    -> protect that
      a reply to this host's request for the
      gateway, addressed to this host, within
-     ARP_PROBE_WINDOW, from a unicast address -> protect its sender
+     ARP_PROBE_WINDOW or the device's
+     retrans_time, whichever is longer,
+     from a unicast address                   -> protect its sender
      anything else                            -> refuse it quietly
 
   sender hardware address == protected?
@@ -708,7 +710,10 @@ ARP_VERIFY_INTERVAL          1s  between rounds, and from the last
                                  round to the verdict
 ARP_VERIFY_DEADLINE          4s  the verdict at the latest, when the
                                  rounds run late
-ARP_PROBE_WINDOW          300ms  how late a reply may be
+ARP_PROBE_WINDOW          300ms  how late a reply may be; the
+                                 first address learnt may come as
+                                 late as the device's retrans_time
+                                 (1s by default) when that is longer
 ARP_VERIFY_HOLDOFF          60s  how long a refusal stands unasked
 ARP_PROTECTED_ANSWERS         1  answers the protected address owes
 ARP_CLAIMANT_ANSWERS          2  answers a claimant owes
