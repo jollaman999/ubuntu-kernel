@@ -277,9 +277,12 @@ day); a larger value is refused with ``EINVAL`` and the old one stays.
 Writing a value other than 0 starts the count again for every address
 already blocked, in every namespace.
 
-``print_arp_info`` checks ``net_ratelimit()`` once per packet, so a
-packet is printed whole or not at all, and a flood leaves a few packets
-in the log rather than thousands.
+``print_arp_info`` prints each packet on one line, so packets printed
+on two CPUs at once cannot interleave. It has a rate limit of its own,
+10 packets every 5 seconds, checked once per packet; a flood leaves a
+few packets in the log rather than thousands, and does not use up the
+``net_ratelimit()`` budget that the rest of the network stack's
+messages share.
 
 ``ignore_gw_update_by_request`` and ``ignore_gw_update_by_reply`` are
 what makes a refusal hold. With one of them at 0, every packet of that
