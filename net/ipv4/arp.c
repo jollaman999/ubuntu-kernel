@@ -1828,13 +1828,13 @@ static int __net_init arp_gw_net_init(struct net *net)
 /*
  * The FIB of the namespace is gone by now, its pernet exit running ahead
  * of this one, and the namespace is off the list arp_gw_sync_all()
- * walks, so nothing queues the sync work again once it is cancelled.
+ * walks, so nothing should queue the sync work again.
  *
  * So are the devices, so no packet opens a verification and arms
- * verify_work again. The work does re-arm itself at the end of a run,
- * but cancel_delayed_work_sync() disables it while it waits for a run in
- * progress (__cancel_work_sync() in kernel/workqueue.c), so that re-arm
- * is refused and nothing is left queued once this returns.
+ * verify_work again, though the work re-arms itself at the end of a run.
+ * Both works are disabled rather than cancelled: a disabled work refuses
+ * to be queued for good, so nothing is left queued once this returns,
+ * whatever order the rest of the teardown runs in.
  *
  * The block list needs nothing either. Each device took its entries
  * with it as it went (arp_attacker_forget_dev()), and the table is part
@@ -1846,8 +1846,8 @@ static void __net_exit arp_gw_net_exit(struct net *net)
 
 	arp_gw_proc_exit(net);
 	unregister_nexthop_notifier(net, &agn->nh_nb);
-	cancel_delayed_work_sync(&agn->sync_work);
-	cancel_delayed_work_sync(&agn->verify_work);
+	disable_delayed_work_sync(&agn->sync_work);
+	disable_delayed_work_sync(&agn->verify_work);
 }
 
 static struct pernet_operations arp_gw_net_ops = {
