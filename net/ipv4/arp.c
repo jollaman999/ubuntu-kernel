@@ -129,6 +129,12 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/arp_project.h>
 
+/* One of the ArpGw* counters of the device's namespace, /proc/net/netstat. */
+static void arp_gw_count(const struct net_device *dev, int item)
+{
+	NET_INC_STATS(dev_net(dev), item);
+}
+
 static bool arp_project_enable = true;
 static bool print_arp_info;
 static bool ignore_gw_update_by_request = true;
@@ -1166,6 +1172,7 @@ bool arp_gw_redirect_refused(struct net_device *dev, __be32 old_gw,
 	refused = arp_gw_find(dev, old_gw) && !arp_gw_find(dev, new_gw);
 	if (refused) {
 		trace_arp_gw_redirect(dev, old_gw, new_gw);
+		arp_gw_count(dev, LINUX_MIB_ARPGWREDIRECTREFUSED);
 		pr_info_ratelimited(ARP_PROJECT
 			"%s: %s refused an ICMP redirect from protected gateway %pI4 to unprotected %pI4\n",
 			__func__, dev->name, &old_gw, &new_gw);
@@ -1413,8 +1420,10 @@ static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 	neigh_ha_snapshot(ha, n, dev);
 	state = READ_ONCE(n->nud_state);
 	if ((state & NUD_VALID) && !(state & (NUD_PERMANENT | NUD_NOARP)) &&
-	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0))
+	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
+		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
+	}
 	neigh_release(n);
 }
 
@@ -1723,6 +1732,7 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 	if (!keep &&
 	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
 		trace_arp_gw_verdict(dev, rec->gw, ha, "ENTRY_DROPPED");
+		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
 		pr_warn_ratelimited(ARP_PROJECT
 			"%s: gateway entry held %*phC while unguarded, dropped"
 			ARP_GW_WHERE "\n",
@@ -2574,6 +2584,7 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 	 */
 	if (!neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
+		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
 		pr_warn(ARP_PROJECT "%s: Deleted gateway from ARP table"
 			ARP_GW_WHERE "\n", __func__, dev->name, &gw);
 	} else if (READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP))
@@ -2630,6 +2641,25 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 				 const unsigned char *claimant)
 {
 	trace_arp_gw_verdict(dev, gw, claimant, arp_gw_verdict_name(verdict));
+
+	switch (verdict) {
+	case ARP_GW_ATTACKER:
+		if (!arp_gw_is_protected(dev, claimant))
+			arp_gw_count(dev, LINUX_MIB_ARPGWATTACKER);
+		break;
+	case ARP_GW_COGATEWAY:
+		arp_gw_count(dev, LINUX_MIB_ARPGWPORTACCEPTED);
+		break;
+	case ARP_GW_REPLACED:
+		arp_gw_count(dev, LINUX_MIB_ARPGWREPLACEREFUSED);
+		break;
+	case ARP_GW_RELEARNED:
+	case ARP_GW_MOVED:
+		arp_gw_count(dev, LINUX_MIB_ARPGWREPLACED);
+		break;
+	default:
+		break;
+	}
 
 	switch (verdict) {
 	case ARP_GW_NOT_PROVEN:
@@ -2856,6 +2886,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	if (arp_is_attacker(dev, sha)) {
 		if (!arp_gw_is_protected(dev, sha)) {
 			trace_arp_gw_verdict(dev, gw, sha, "BLOCKED");
+			arp_gw_count(dev, LINUX_MIB_ARPGWBLOCKED);
 			pr_info_ratelimited(ARP_PROJECT
 					    "%s: %*phC was detected as an attacker!"
 					    ARP_GW_WHERE "\n",
@@ -2898,6 +2929,8 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		arp_gw_probe(dev, gw, probe_claimant);
 
 	trace_arp_gw_verdict(dev, gw, sha, arp_gw_verdict_name(verdict));
+	if (verdict == ARP_GW_EVICTED)
+		arp_gw_count(dev, LINUX_MIB_ARPGWPORTDROPPED);
 
 	switch (verdict) {
 	case ARP_GW_NOTHING:
@@ -2985,6 +3018,8 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 decided:
 	if (!deny)
 		return false;
+
+	arp_gw_count(dev, LINUX_MIB_ARPGWREFUSED);
 
 	return is_reply ? ignore_gw_update_by_reply : ignore_gw_update_by_request;
 }

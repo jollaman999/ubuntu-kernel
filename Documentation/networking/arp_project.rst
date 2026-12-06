@@ -531,6 +531,25 @@ when arp_project failed a gateway's ARP entry.
   echo 1 > /sys/kernel/tracing/events/arp_project/enable
   cat /sys/kernel/tracing/trace_pipe
 
+Counters
+--------
+
+Each namespace counts the verdicts in ``/proc/net/netstat``, on the
+``TcpExt`` lines where the kernel keeps ``ArpFilter`` too, so
+``nstat -az 'TcpExtArpGw*'`` shows them:
+
+====================  =================================================
+ArpGwRefused          packets from a gateway's address refused
+ArpGwBlocked          of those, packets from a blocked address
+ArpGwAttacker         verifications that blocked the claimant
+ArpGwPortAccepted     claimants accepted as further ports
+ArpGwPortDropped      further ports dropped for an unasked reply
+ArpGwReplaced         gateways taken in place of the protected one
+ArpGwReplaceRefused   replacements refused
+ArpGwRedirectRefused  ICMP redirects refused by ignore_gw_redirect
+ArpGwEntryDropped     gateway ARP entries arp_project failed
+====================  =================================================
+
 Limits
 ======
 
