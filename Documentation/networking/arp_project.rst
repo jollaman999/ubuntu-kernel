@@ -412,6 +412,10 @@ Using it
 Log lines
 ---------
 
+A line about one gateway ends with the device and the gateway it is
+about, as in ``(eth0, gateway 192.0.2.1)``; the table leaves that out.
+The verdict lines are rate-limited, each of them five seconds at a time.
+
 ==========================================================================  =====================
 Line                                                                        Meaning
 ==========================================================================  =====================
