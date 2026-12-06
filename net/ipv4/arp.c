@@ -1315,6 +1315,18 @@ static void __arp_gw_alt_remove(struct arp_gw_rec *rec,
 	}
 }
 
+/*
+ * The further ports were accepted as ports of the gateway that was
+ * protected. Once another gateway is protected in its place they are
+ * nobody's ports, and each proves itself again if it is one of the new
+ * gateway's. Callers hold rec->lock.
+ */
+static void __arp_gw_alts_clear(struct arp_gw_rec *rec)
+{
+	rec->alt_count = 0;
+	memset(rec->alt_hwaddr, 0, sizeof(rec->alt_hwaddr));
+}
+
 static void arp_gw_forget_recs(struct arp_gw_dev *gd)
 {
 	struct arp_gw_rec *rec;
@@ -1963,6 +1975,7 @@ static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
 			verdict = ARP_GW_PORTS_FULL;
 	} else if (allow_gw_hwaddr_change) {
 		memcpy(rec->protected_hwaddr, rec->claimant_hwaddr, addr_len);
+		__arp_gw_alts_clear(rec);
 		verdict = ARP_GW_RELEARNED;
 	} else if (rec->rejoined) {
 		/*
@@ -1971,6 +1984,7 @@ static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
 		 * network with its gateway at the same address, see rejoined.
 		 */
 		memcpy(rec->protected_hwaddr, rec->claimant_hwaddr, addr_len);
+		__arp_gw_alts_clear(rec);
 		verdict = ARP_GW_MOVED;
 	} else {
 		verdict = ARP_GW_REPLACED;
