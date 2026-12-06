@@ -1342,7 +1342,33 @@ static void arp_gw_forget_dev(const struct net_device *dev)
 	rcu_read_unlock();
 }
 
-/* Every device in every namespace, for clear_gw_hwaddr. */
+/*
+ * Fail the ARP entry of a gateway whose protected address was just
+ * forgotten. Otherwise the next packet from the gateway's address would
+ * protect whatever the entry still holds, valid but stale, which after a
+ * router swap is the old router, and the new one would be the claimant
+ * again. With the entry failed the next packet to the gateway asks for it
+ * and the answer is learnt the usual way. Permanent and noarp entries are
+ * the administrator's and stay.
+ */
+static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
+{
+	struct neighbour *n = ipv4_neigh_lookup(dev, &gw);
+	u16 state;
+
+	if (!n)
+		return;
+
+	state = READ_ONCE(n->nud_state);
+	if ((state & NUD_VALID) && !(state & (NUD_PERMANENT | NUD_NOARP)))
+		neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0);
+	neigh_release(n);
+}
+
+/*
+ * Every device in every namespace, for clear_gw_hwaddr. The entries of
+ * the gateways go with what was protected, see arp_gw_fail_entry().
+ */
 static void arp_gw_forget_all(void)
 {
 	struct net_device *dev;
@@ -1353,9 +1379,13 @@ static void arp_gw_forget_all(void)
 	for_each_net(net) {
 		for_each_netdev_rcu(net, dev) {
 			struct arp_gw_dev *gd = arp_gw_dev_of(dev);
+			struct arp_gw_rec *rec;
 
-			if (gd)
-				arp_gw_forget_recs(gd);
+			if (!gd)
+				continue;
+			arp_gw_forget_recs(gd);
+			list_for_each_entry_rcu(rec, &gd->recs, list)
+				arp_gw_fail_entry(dev, rec->gw);
 		}
 	}
 	rcu_read_unlock();
