@@ -7,7 +7,7 @@ Ubuntu 26.10 (stonking) 커널에 **arp_project** 를 얹은 트리다.
 | 베이스 | Ubuntu `Ubuntu-unstable-7.4.0-1.1` (upstream `v7.4-rc3` 위의 linux-unstable 태그), 여기에 upstream `v7.4-rc4` 와 `v7.4-rc5` 를 merge |
 | Ubuntu 패치 | `linux-unstable 7.4.0-1.1` 의 것 전부 |
 | upstream stable | 아직 없음. `v7.4` 가 아직 안 나왔다 |
-| 패키지 버전 | `7.4.0-3.3` → `uname -r` 은 `7.4.0-3-generic` |
+| 패키지 버전 | `7.4.0-4.4` → `uname -r` 은 `7.4.0-4-generic` |
 | 이전 라인 | 7.3.x 작업은 `linux-7.3` 브랜치에 `7.3.0-27.27` 까지, 7.2.x 작업은 `linux-7.2` 브랜치에 `7.2.3-11.11` 까지 남아 있다 |
 | 추가 기능 | arp_project 4.1 |
 
@@ -135,8 +135,8 @@ flowchart TD
   `const struct mnt_idmap` 을 넘기는 것을 zfs 가 따르게 한다. PR 은 이것을
   2.4.4 에 아직 없는 코드 위에서 하기 때문에 2.4.4 에 맞게 새로 썼다. 7.4 를
   지원하는 zfs-dkms 가 나오면 이 패치들을 뺀다.
-- 모듈은 `linux-main-modules-zfs-7.4.0-3-generic` 의
-  `/usr/lib/modules/7.4.0-3-generic/kernel/zfs/zfs/` 에 들어간다.
+- 모듈은 `linux-main-modules-zfs-7.4.0-4-generic` 의
+  `/usr/lib/modules/7.4.0-4-generic/kernel/zfs/zfs/` 에 들어간다.
 - zfs 빌드가 실패하면 커널 빌드 전체가 멈춘다. zfs 없이 빌드하려면 아래 둘을
   같이 준다. 그래야 `linux-modules` 가 빌드되지 않은 패키지를 요구하지 않는다.
 
@@ -153,8 +153,8 @@ flowchart TD
 
 - 소스는 `v4l2loopback-dkms_0.15.3-1ubuntu2_all.deb` 이고,
   `debian/rules.d/0-common-vars.mk` 의 `dkms_v4l2loopback_debpath` 가 정한다.
-- 모듈은 `linux-main-modules-v4l2loopback-7.4.0-3-generic` 의
-  `/usr/lib/modules/7.4.0-3-generic/kernel/v4l2loopback/v4l2loopback/` 에 들어간다.
+- 모듈은 `linux-main-modules-v4l2loopback-7.4.0-4-generic` 의
+  `/usr/lib/modules/7.4.0-4-generic/kernel/v4l2loopback/v4l2loopback/` 에 들어간다.
   amd64 에서만 빌드한다.
 - `do_linux_main_modules_depends=false` 를 주면 zfs 와 함께 이 의존성도
   빠진다. v4l2loopback 없이 빌드하려면 `do_v4l2loopback=false` 도 같이 준다.
@@ -214,12 +214,12 @@ env rustc=/usr/bin/rustc-1.97 do_tools=false skipabi=true skipmodule=true \
 ## 설치
 
 ```sh
-sudo dpkg -i linux-modules-7.4.0-3-generic_*.deb \
-             linux-main-modules-zfs-7.4.0-3-generic_*.deb \
-             linux-main-modules-v4l2loopback-7.4.0-3-generic_*.deb \
-             linux-image-unsigned-7.4.0-3-generic_*.deb \
-             linux-headers-7.4.0-3_*.deb \
-             linux-headers-7.4.0-3-generic_*.deb
+sudo dpkg -i linux-modules-7.4.0-4-generic_*.deb \
+             linux-main-modules-zfs-7.4.0-4-generic_*.deb \
+             linux-main-modules-v4l2loopback-7.4.0-4-generic_*.deb \
+             linux-image-unsigned-7.4.0-4-generic_*.deb \
+             linux-headers-7.4.0-4_*.deb \
+             linux-headers-7.4.0-4-generic_*.deb
 ```
 
 Secure Boot 를 켜 두었다면 `linux-image-unsigned` 는 부팅되지 않는다.
@@ -227,7 +227,7 @@ Secure Boot 를 켜 두었다면 `linux-image-unsigned` 는 부팅되지 않는�
 ### Secure Boot
 
 이 트리는 서명본을 만들지 않는다. 정품 우분투의 서명 커널
-(`linux-image-7.4.0-3-generic`) 은 Canonical 의 서명 서비스에서 나오는
+(`linux-image-7.4.0-4-generic`) 은 Canonical 의 서명 서비스에서 나오는
 별도 소스(`linux-signed`)가 만드는 것이라 여기서 빌드한 커널로는 낼 수
 없다. Secure Boot 를 켠 채로 쓰려면 둘 중 하나다.
 
@@ -243,7 +243,7 @@ Secure Boot 를 켜 두었다면 `linux-image-unsigned` 는 부팅되지 않는�
                                   # 떠서 등록을 승인한다
 
   sudo sbsign --key MOK.key --cert MOK.crt \
-      --output /boot/vmlinuz-7.4.0-3-generic /boot/vmlinuz-7.4.0-3-generic
+      --output /boot/vmlinuz-7.4.0-4-generic /boot/vmlinuz-7.4.0-4-generic
   ```
 
   커널을 새로 설치할 때마다 그 이미지에 다시 서명해야 한다.
