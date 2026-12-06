@@ -13,7 +13,7 @@
 #include <linux/types.h>
 
 #define ARP_PROJECT		"arp_project: "
-#define ARP_PROJECT_VERSION	"4.0"
+#define ARP_PROJECT_VERSION	"4.1"
 
 struct net;
 struct net_device;
