@@ -92,7 +92,8 @@ request 에는 답한다. 답을 못 받은 게이트웨이는 이 컴퓨터에 
      ARP 테이블에 유효한 게이트웨이 항목이 있다 -> 그것을 보호한다
      이 컴퓨터가 게이트웨이를 물은 요청에 대한
      reply 이고, 이 컴퓨터 앞으로
-     ARP_PROBE_WINDOW 안에 왔고, 보낸 주소가
+     ARP_PROBE_WINDOW 와 장치의 retrans_time
+     중 긴 쪽 안에 왔고, 보낸 주소가
      유니캐스트다                              -> 보낸 주소를 보호한다
      그 밖의 모든 것                           -> 말없이 거부한다
 
@@ -660,7 +661,9 @@ ARP_VERIFY_ROUNDS           3  프로브 라운드
 ARP_VERIFY_INTERVAL        1s  라운드 간격, 마지막 라운드에서
                                판정까지
 ARP_VERIFY_DEADLINE        4s  라운드가 늦어질 때 판정의 상한
-ARP_PROBE_WINDOW        300ms  응답으로 인정하는 창
+ARP_PROBE_WINDOW        300ms  응답으로 인정하는 창. 처음 배우는
+                               주소는 장치의 retrans_time(기본
+                               1초)이 더 길면 그만큼까지 받는다
 ARP_VERIFY_HOLDOFF        60s  거부가 그대로 서 있는 시간
 ARP_PROTECTED_ANSWERS       1  보호 대상이 답해야 하는 횟수
 ARP_CLAIMANT_ANSWERS        2  사칭자가 답해야 하는 횟수

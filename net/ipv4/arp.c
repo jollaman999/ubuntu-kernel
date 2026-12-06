@@ -1194,17 +1194,46 @@ bool arp_gw_redirect_refused(struct net_device *dev, __be32 old_gw,
 }
 
 /*
- * Did this host ask for the answer sha just gave? Either it asked the
- * whole link a moment ago, or it asked sha alone. Callers hold rec->lock.
+ * Did this host ask for the answer sha just gave, at most window ago?
+ * Either it asked the whole link, or it asked sha alone. Callers hold
+ * rec->lock.
  */
+static bool __arp_gw_asked_within(const struct arp_gw_rec *rec,
+				  const unsigned char *sha, u8 addr_len,
+				  unsigned long window)
+{
+	if (arp_within(READ_ONCE(rec->asked_at), window))
+		return true;
+
+	return arp_within(READ_ONCE(rec->asked_one_at), window) &&
+	       !memcmp(rec->asked_one_hwaddr, sha, addr_len);
+}
+
 static bool __arp_gw_asked_for(const struct arp_gw_rec *rec,
 			       const unsigned char *sha, u8 addr_len)
 {
-	if (arp_within(READ_ONCE(rec->asked_at), ARP_PROBE_WINDOW))
-		return true;
+	return __arp_gw_asked_within(rec, sha, addr_len, ARP_PROBE_WINDOW);
+}
 
-	return arp_within(READ_ONCE(rec->asked_one_at), ARP_PROBE_WINDOW) &&
-	       !memcmp(rec->asked_one_hwaddr, sha, addr_len);
+/*
+ * How long after asking the answer that is first learnt may come. The
+ * kernel asks again every retrans_time and gives up after a few tries,
+ * so on a link slower than ARP_PROBE_WINDOW (a satellite hop, an L2
+ * tunnel) an answer that only lands later would never be taken, and the
+ * gateway never learnt. Until something is protected the window is the
+ * device's retrans_time when that is longer. Nothing is being decided
+ * against anyone yet: the first answer in wins either way, and the
+ * verdicts keep ARP_PROBE_WINDOW. Called under rcu_read_lock().
+ */
+static unsigned long arp_gw_learn_window(const struct net_device *dev)
+{
+	struct in_device *in_dev = __in_dev_get_rcu(dev);
+	unsigned long window = ARP_PROBE_WINDOW;
+
+	if (in_dev)
+		window = max_t(unsigned long, window,
+			       NEIGH_VAR(in_dev->arp_parms, RETRANS_TIME));
+	return window;
 }
 
 /*
@@ -2173,6 +2202,7 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	struct neighbour *n;
 	unsigned char cached[MAX_ADDR_LEN];
 	bool have_cached = false;
+	unsigned long learn_window = arp_gw_learn_window(dev);
 	unsigned long wake = 0;
 	bool arm = false;
 	__be32 gw = rec->gw;
@@ -2206,8 +2236,8 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	 * protect what this packet is about to put there instead.
 	 *
 	 * But only when the packet is the answer to this host's own question:
-	 * a reply addressed to it, within ARP_PROBE_WINDOW of its request for
-	 * the gateway, from a hardware address that can be a station's. Any
+	 * a reply addressed to it, within arp_gw_learn_window() of its request
+	 * for the gateway, from a hardware address that can be a station's. Any
 	 * station can send a broadcast reply, a gratuitous one or a request
 	 * from the gateway's address before the gateway is first resolved.
 	 * Taking the address from that would protect the sender's, and the
@@ -2222,7 +2252,8 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 			memcpy(rec->protected_hwaddr, cached, dev->addr_len);
 			rec->protected = true;
 		} else if (trusted && is_reply && learn_for_us &&
-			   __arp_gw_asked_for(rec, sha, dev->addr_len) &&
+			   __arp_gw_asked_within(rec, sha, dev->addr_len,
+						 learn_window) &&
 			   memchr_inv(sha, 0, dev->addr_len) &&
 			   (dev->type != ARPHRD_ETHER ||
 			    !is_multicast_ether_addr(sha))) {
@@ -2947,7 +2978,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	 * That is enough for taking the first protected address. On
 	 * Ethernet tha is written by the sender as well and proves no more
 	 * than tip does; what guards the first answer is that it must land
-	 * within ARP_PROBE_WINDOW of this host's own request, ahead of
+	 * within arp_gw_learn_window() of this host's own request, ahead of
 	 * anybody else's. answered and for_us keep needing tha for
 	 * everything else, so a verification still never opens there.
 	 */
