@@ -414,7 +414,7 @@ Log lines
 
 A line about one gateway ends with the device and the gateway it is
 about, as in ``(eth0, gateway 192.0.2.1)``; the table leaves that out.
-The verdict lines are rate-limited, each of them five seconds at a time.
+Each verdict line prints at most ten times in five seconds.
 
 ==========================================================================  =====================
 Line                                                                        Meaning
@@ -497,6 +497,22 @@ refused an ICMP redirect from protected gateway X to unprotected Y          a re
                                                                             ignore_gw_redirect
 X asked for the gateway it is cached as                                     reported only, see
                                                                             `Limits`_
+X asked for the gateway it is cached as (link source does not match)        the same, from a
+                                                                            frame whose link
+                                                                            source is not X
+DEV has more than 64 gateways, not protecting Y                             a route through a
+                                                                            65th gateway is
+                                                                            left unprotected
+N blocked address(es) timed out                                             blocked addresses
+                                                                            older than
+                                                                            attacker_timeout
+                                                                            were let go
+all 16 slots were taken, dropped the oldest                                 the block list was
+                                                                            full, so the oldest
+                                                                            address made room
+Ignoring proxy ARP...                                                       a proxy answer was
+                                                                            held back, see
+                                                                            ignore_proxy_arp
 ==========================================================================  =====================
 
 Limits
@@ -550,6 +566,14 @@ gateway's route came back.
 **With ignore_gw_update_by_request or ignore_gw_update_by_reply at 0**
 the refusals of that kind of packet are log lines only, and the ARP
 table takes the packet anyway. See `Switches`_.
+
+**A request for the gateway from the address the table holds for it**
+cannot have come from the gateway, which does not ask for its own
+address. Either the table holds somebody else's address or the request
+was forged, and the packet alone cannot tell which, so it is only
+reported, as ``X asked for the gateway it is cached as``. Check
+``protected_gw_hwaddr`` against the real router; if the table was
+taken, ``clear_gw_hwaddr`` fails the entry and learns again.
 
 **IEEE 1394 (firewire)** ARP carries no target hardware address, so
 there a reply counts as addressed to this host by its target IP alone.
