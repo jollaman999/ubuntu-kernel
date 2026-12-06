@@ -500,6 +500,25 @@ redirect 다::
   echo 1 > /sys/kernel/tracing/events/arp_project/enable
   cat /sys/kernel/tracing/trace_pipe
 
+카운터
+------
+
+네임스페이스마다 판정을 ``/proc/net/netstat`` 에서 센다. 커널이
+``ArpFilter`` 도 두는 ``TcpExt`` 줄에 있으므로 ``nstat -az 'TcpExtArpGw*'``
+로 본다:
+
+====================  =================================================
+ArpGwRefused          게이트웨이 주소에서 와서 거부한 패킷
+ArpGwBlocked          그중 차단된 주소에서 온 패킷
+ArpGwAttacker         사칭자를 차단한 검증
+ArpGwPortAccepted     추가 포트로 받아들인 사칭자
+ArpGwPortDropped      묻지 않은 reply 로 뺀 추가 포트
+ArpGwReplaced         보호 대상 대신 받아들인 게이트웨이
+ArpGwReplaceRefused   거부한 교체
+ArpGwRedirectRefused  ignore_gw_redirect 가 거부한 ICMP redirect
+ArpGwEntryDropped     arp_project 가 실패시킨 게이트웨이 ARP 항목
+====================  =================================================
+
 한계
 ====
 
