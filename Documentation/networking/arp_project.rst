@@ -738,6 +738,16 @@ net/ipv4/fib_semantics.c       ip_fib_for_each_gw(), the gateways of
 include/net/ip_fib.h           its declaration
 net/ipv4/route.c               the call to arp_gw_redirect_refused()
                                in __ip_do_redirect()
+include/trace/events/          the tracepoints
+arp_project.h
+net/core/neighbour.c           NEIGH_UPDATE_F_IF_LLADDR, failing an
+                               entry only while it holds what was
+                               judged
+net/ipv4/arp_project_kunit.c   KUnit tests of the verdicts,
+                               CONFIG_ARP_PROJECT_KUNIT_TEST
+tools/testing/selftests/net/   the tests on a link of namespaces:
+arp_project/                   ``make -C tools/testing/selftests
+                               TARGETS=net/arp_project run_tests``
 =============================  =====================================
 
 Constants in ``net/ipv4/arp.c``:

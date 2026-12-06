@@ -88,6 +88,7 @@ TARGETS += mseal_system_mappings
 TARGETS += nci
 TARGETS += net
 TARGETS += net/af_unix
+TARGETS += net/arp_project
 TARGETS += net/can
 TARGETS += net/forwarding
 TARGETS += net/hsr

@@ -686,6 +686,16 @@ net/ipv4/fib_semantics.c       ip_fib_for_each_gw(), 장치 nexthop 의
 include/net/ip_fib.h           위 함수의 선언
 net/ipv4/route.c               __ip_do_redirect() 의
                                arp_gw_redirect_refused() 호출
+include/trace/events/          tracepoint
+arp_project.h
+net/core/neighbour.c           NEIGH_UPDATE_F_IF_LLADDR. 판정한
+                               주소를 아직 들고 있을 때만 항목을
+                               실패로 돌린다
+net/ipv4/arp_project_kunit.c   판정의 KUnit 시험,
+                               CONFIG_ARP_PROJECT_KUNIT_TEST
+tools/testing/selftests/net/   네임스페이스 링크 위의 시험:
+arp_project/                   ``make -C tools/testing/selftests
+                               TARGETS=net/arp_project run_tests``
 =============================  =====================================
 
 ``net/ipv4/arp.c`` 의 상수:
