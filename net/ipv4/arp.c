@@ -4874,8 +4874,10 @@ void __init arp_init(void)
 	if (register_pernet_subsys(&arp_net_ops))
 		panic("Cannot allocate arp table\n");
 
+	/* arp_project: its state has to be there before the first packet. */
+	if (register_pernet_subsys(&arp_gw_net_ops))
+		panic("Cannot allocate arp_project state\n");
 	dev_add_pack(&arp_packet_type);
-	register_pernet_subsys(&arp_gw_net_ops);	/* arp_project */
 	register_netdevice_notifier(&arp_netdev_notifier);
 
 	/* arp_project */
