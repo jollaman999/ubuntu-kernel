@@ -392,8 +392,8 @@ detected_attacker  차단된 호스트의 장치와 하드웨어 주소
 ------------------
 
 게이트웨이 하나에 대한 문장은 끝에 ``(eth0, gateway 192.0.2.1)`` 처럼 장치와
-게이트웨이를 붙인다. 아래 표에는 그 부분을 뺐다. 판정 문장은 문장마다 5초
-단위로 수를 제한한다.
+게이트웨이를 붙인다. 아래 표에는 그 부분을 뺐다. 판정 문장은 문장마다 5초에
+10번까지만 찍힌다.
 
 ==========================================================================  =====================
 문장                                                                        뜻
@@ -466,6 +466,23 @@ refused an ICMP redirect from protected gateway X to unprotected Y          게�
                                                                             참조
 X asked for the gateway it is cached as                                     보고만 한다,
                                                                             `한계`_ 참조
+X asked for the gateway it is cached as (link source does not match)        같은 경우인데
+                                                                            프레임의 링크
+                                                                            출발지가 X 가
+                                                                            아니다
+DEV has more than 64 gateways, not protecting Y                             65번째 게이트웨이를
+                                                                            거치는 경로는
+                                                                            보호하지 않는다
+N blocked address(es) timed out                                             attacker_timeout
+                                                                            보다 오래된 차단을
+                                                                            풀었다
+all 16 slots were taken, dropped the oldest                                 차단 목록이 차서
+                                                                            가장 오래된 주소를
+                                                                            지웠다
+Ignoring proxy ARP...                                                       proxy 응답을 하지
+                                                                            않았다.
+                                                                            ignore_proxy_arp
+                                                                            참조
 ==========================================================================  =====================
 
 한계
@@ -515,6 +532,13 @@ X asked for the gateway it is cached as                                     보�
 **ignore_gw_update_by_request 나 ignore_gw_update_by_reply 가 0 이면** 그
 종류의 패킷에 대한 거부는 로그일 뿐이고 ARP 테이블은 패킷을 그대로
 받는다. `스위치`_ 를 보라.
+
+**테이블이 게이트웨이로 알고 있는 주소에서 게이트웨이를 묻는 request** 는
+게이트웨이가 보냈을 수 없다. 게이트웨이는 자기 주소를 묻지 않는다.
+테이블이 남의 주소를 갖고 있거나 request 가 위조된 것인데, 패킷만으로는
+어느 쪽인지 가를 수 없어서 ``X asked for the gateway it is cached as`` 로
+보고만 한다. ``protected_gw_hwaddr`` 를 실제 공유기와 맞춰 보고, 테이블을
+빼앗겼으면 ``clear_gw_hwaddr`` 로 항목을 실패시키고 다시 배운다.
 
 **IEEE 1394 (firewire)** 의 ARP 에는 상대 하드웨어 주소 칸이 없어서, 그
 위에서는 reply 가 이 컴퓨터 앞으로 왔는지를 상대 IP 로만 본다. 첫 보호
