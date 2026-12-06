@@ -1198,6 +1198,13 @@ static bool __arp_gw_asked_for(const struct arp_gw_rec *rec,
  */
 static bool allow_multi_gw_hwaddr = true;
 
+/*
+ * The end of a line about one gateway, naming the device and the gateway
+ * it is about: " (eth0, gateway 192.0.2.1)". The text before it stays
+ * the same whatever the device, so a line can still be looked for by it.
+ */
+#define ARP_GW_WHERE		" (%s, gateway %pI4)"
+
 enum arp_gw_verdict {
 	ARP_GW_NOTHING,		/* nothing to say about this packet */
 	ARP_GW_DENY,		/* competing claim, not judged yet */
@@ -1682,8 +1689,9 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 	if (!keep &&
 	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0))
 		pr_warn_ratelimited(ARP_PROJECT
-			"%s: gateway entry held %*phC while unguarded, dropped\n",
-			__func__, dev->addr_len, ha);
+			"%s: gateway entry held %*phC while unguarded, dropped"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, ha, dev->name, &rec->gw);
 out:
 	neigh_release(n);
 }
@@ -2529,12 +2537,13 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 	 * entry's lock only inside neigh_update().
 	 */
 	if (!neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0))
-		pr_warn(ARP_PROJECT "%s: Deleted gateway from ARP table\n",
-			__func__);
+		pr_warn(ARP_PROJECT "%s: Deleted gateway from ARP table"
+			ARP_GW_WHERE "\n", __func__, dev->name, &gw);
 	else if (READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP))
 		pr_info_ratelimited(ARP_PROJECT
-			"%s: gateway entry holding %*phC is static, left in place\n",
-			__func__, dev->addr_len, hwaddr);
+			"%s: gateway entry holding %*phC is static, left in place"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, hwaddr, dev->name, &gw);
 
 out:
 	neigh_release(n);
@@ -2564,9 +2573,11 @@ static void arp_gw_report_request(struct net_device *dev, __be32 gw,
 	    memchr_inv(n->ha, 0, dev->addr_len) &&
 	    !memcmp(n->ha, sha, dev->addr_len))
 		pr_warn_ratelimited(ARP_PROJECT
-			"%s: %*phC asked for the gateway it is cached as%s\n",
+			"%s: %*phC asked for the gateway it is cached as%s"
+			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, sha,
-			trusted ? "" : " (link source does not match)");
+			trusted ? "" : " (link source does not match)",
+			dev->name, &gw);
 
 	neigh_release(n);
 }
@@ -2584,18 +2595,21 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 	switch (verdict) {
 	case ARP_GW_NOT_PROVEN:
 		pr_info_ratelimited(ARP_PROJECT
-			"%s: %*phC never answered for the gateway, blocking nobody\n",
-			__func__, dev->addr_len, claimant);
+			"%s: %*phC never answered for the gateway, blocking nobody"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, claimant, dev->name, &gw);
 		break;
 	case ARP_GW_ATTACKER:
 		if (arp_gw_is_protected(dev, claimant)) {
 			pr_warn_ratelimited(ARP_PROJECT
-				"%s: not blocking %*phC, it is the protected gateway\n",
-				__func__, dev->addr_len, claimant);
+				"%s: not blocking %*phC, it is the protected gateway"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, claimant, dev->name, &gw);
 		} else {
 			pr_warn_ratelimited(ARP_PROJECT
-				"%s: ARP spoofing attacker detected as %*phC\n",
-				__func__, dev->addr_len, claimant);
+				"%s: ARP spoofing attacker detected as %*phC"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, claimant, dev->name, &gw);
 			arp_set_attacker(dev, claimant);
 			arp_gw_drop_entry(dev, gw, claimant);
 		}
@@ -2606,18 +2620,22 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 		 * it is; the new port is only let through from now on.
 		 */
 		pr_warn_ratelimited(ARP_PROJECT
-			"%s: %*phC also answers for the gateway, accepting it as another gateway port\n",
-			__func__, dev->addr_len, claimant);
+			"%s: %*phC also answers for the gateway, accepting it as another gateway port"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, claimant, dev->name, &gw);
 		break;
 	case ARP_GW_PORTS_FULL:
 		pr_warn_ratelimited(ARP_PROJECT
-			"%s: %*phC answers for the gateway too, but all %d further ports are taken; refused\n",
-			__func__, dev->addr_len, claimant, ARP_GW_ALT_MACS);
+			"%s: %*phC answers for the gateway too, but all %d further ports are taken; refused"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, claimant, ARP_GW_ALT_MACS,
+			dev->name, &gw);
 		break;
 	case ARP_GW_REPLACED:
 		pr_warn_ratelimited(ARP_PROJECT
-			"%s: gateway looks replaced by %*phC, refused because allow_gw_hwaddr_change is off\n",
-			__func__, dev->addr_len, claimant);
+			"%s: gateway looks replaced by %*phC, refused because allow_gw_hwaddr_change is off"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, claimant, dev->name, &gw);
 		break;
 	case ARP_GW_RELEARNED:
 	case ARP_GW_MOVED:
@@ -2628,13 +2646,17 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 		 * moves the table the usual way.
 		 */
 		if (verdict == ARP_GW_MOVED)
-			pr_warn(ARP_PROJECT
-				"%s: gateway changed while its route was away, now protecting %*phC\n",
-				__func__, dev->addr_len, claimant);
+			pr_warn_ratelimited(ARP_PROJECT
+				"%s: gateway changed while its route was away, now protecting %*phC"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, claimant, dev->name,
+				&gw);
 		else
-			pr_warn(ARP_PROJECT
-				"%s: gateway replaced, now protecting %*phC\n",
-				__func__, dev->addr_len, claimant);
+			pr_warn_ratelimited(ARP_PROJECT
+				"%s: gateway replaced, now protecting %*phC"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, claimant, dev->name,
+				&gw);
 		arp_gw_probe(dev, gw, claimant);
 		break;
 	default:
@@ -2795,15 +2817,18 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	if (arp_is_attacker(dev, sha)) {
 		if (!arp_gw_is_protected(dev, sha)) {
 			pr_info_ratelimited(ARP_PROJECT
-					    "%s: %*phC was detected as an attacker!\n",
-					    __func__, dev->addr_len, sha);
+					    "%s: %*phC was detected as an attacker!"
+					    ARP_GW_WHERE "\n",
+					    __func__, dev->addr_len, sha,
+					    dev->name, &gw);
 			deny = true;
 			goto decided;
 		}
 		if (arp_attacker_forget(dev, sha))
 			pr_warn_ratelimited(ARP_PROJECT
-				"%s: %*phC is a protected gateway, unblocked\n",
-				__func__, dev->addr_len, sha);
+				"%s: %*phC is a protected gateway, unblocked"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, sha, dev->name, &gw);
 	}
 
 	/* ... and to one of this host's own addresses. */
@@ -2837,8 +2862,9 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		break;
 	case ARP_GW_PROBING:
 		pr_info_ratelimited(ARP_PROJECT
-			"%s: %*phC is claiming the gateway, probing both\n",
-			__func__, dev->addr_len, sha);
+			"%s: %*phC is claiming the gateway, probing both"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, sha, dev->name, &gw);
 		deny = true;
 		break;
 	case ARP_GW_DENY:
@@ -2872,8 +2898,9 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		 * itself again on the next broadcast.
 		 */
 		pr_warn_ratelimited(ARP_PROJECT
-			"%s: %*phC was a gateway port but answered unasked, dropped\n",
-			__func__, dev->addr_len, blocked);
+			"%s: %*phC was a gateway port but answered unasked, dropped"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, blocked, dev->name, &gw);
 		deny = true;
 		break;
 	case ARP_GW_UNSOLICITED:
@@ -2888,14 +2915,16 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		    inet_addr_type_dev_table(dev_net(dev), dev, tip) ==
 		    RTN_LOCAL)
 			pr_info_ratelimited(ARP_PROJECT
-				"%s: %*phC claims the gateway without being asked, ignored\n",
-				__func__, dev->addr_len, sha);
+				"%s: %*phC claims the gateway without being asked, ignored"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, sha, dev->name, &gw);
 		deny = true;
 		break;
 	case ARP_GW_REFUSED:
 		pr_info_ratelimited(ARP_PROJECT
-			"%s: %*phC stays refused for the gateway, not verifying it again yet\n",
-			__func__, dev->addr_len, sha);
+			"%s: %*phC stays refused for the gateway, not verifying it again yet"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, sha, dev->name, &gw);
 		deny = true;
 		break;
 	case ARP_GW_NOT_PROVEN:
