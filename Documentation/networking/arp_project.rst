@@ -473,6 +473,13 @@ gateway changed while its route was away, now protecting X                  the 
                                                                             the old address
                                                                             silent, so X was
                                                                             taken
+gateway entry held X while unguarded, dropped                               the route came back
+                                                                            or protection was
+                                                                            turned on, and the
+                                                                            entry held neither
+                                                                            the protected
+                                                                            address nor a
+                                                                            further port
 refused an ICMP redirect from protected gateway X to unprotected Y          a redirect off a
                                                                             gateway was
                                                                             ignored, see
@@ -565,6 +572,15 @@ A gateway whose last route goes away keeps its record, but it is no
 longer consulted and no longer listed. Routes come and go with the
 link, and a gateway that comes back finds its protected address still
 there instead of learning it again, unguarded.
+
+Nothing judges the gateway's packets while its route is away or while
+``arp_project_enable`` is 0, so in that time a single request or reply
+from the gateway's address can move its ARP entry. When the route comes
+back, and for every routed gateway when protection is turned back on,
+an entry that holds neither the protected address nor an accepted
+further port is failed, and the next packet to the gateway asks for it
+again. A permanent or noarp entry is the administrator's and is left as
+it is.
 
 A host that moved to another network can find a different router at
 the same gateway address, and the old protected address then never
