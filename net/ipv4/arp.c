@@ -1454,11 +1454,18 @@ struct arp_gw_net {
 	/* The blocked hardware addresses of the namespace. */
 	spinlock_t		attacker_lock;	/* attackers[] */
 	struct arp_attacker	attackers[ARP_ATTACKER_SLOTS];
+
+	/* ARP_GW_NET_RECHECK: see arp_gw_sync_all() */
+	unsigned long		flags;
 };
+
+#define ARP_GW_NET_RECHECK	0
 
 static unsigned int arp_gw_net_id __read_mostly;
 
 static void arp_gw_verify_work(struct work_struct *work);
+static void arp_gw_recheck_entry(struct net_device *dev,
+				 struct arp_gw_rec *rec);
 static int arp_gw_proc_init(struct net *net);
 static void arp_gw_proc_exit(struct net *net);
 
@@ -1491,6 +1498,10 @@ void arp_gw_routes_changed(struct net *net)
  * while it was off went unfollowed, so every namespace is synced now
  * rather than at its next route change.
  *
+ * Nothing judged the gateways' packets while it was off either, so
+ * the sync also fails every gateway entry that was moved away from the
+ * protected address meanwhile, see arp_gw_recheck_entry().
+ *
  * A namespace is on net_namespace_list only between the end of its
  * pernet init and the start of its teardown (setup_net() and
  * cleanup_net() in net/core/net_namespace.c), so under net_rwsem the
@@ -1504,6 +1515,7 @@ static void arp_gw_sync_all(void)
 	for_each_net(net) {
 		struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
+		set_bit(ARP_GW_NET_RECHECK, &agn->flags);
 		mod_delayed_work(system_percpu_wq, &agn->sync_work, 0);
 	}
 	up_read(&net_rwsem);
@@ -1530,11 +1542,16 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 		if (rec->gw == gw) {
 			rec->seen = true;
 			if (!rec->routed) {
+				bool recheck;
+
 				spin_lock_bh(&rec->lock);
+				recheck = rec->protected;
 				if (rec->protected)
 					rec->rejoined = true;
 				spin_unlock_bh(&rec->lock);
 				WRITE_ONCE(rec->routed, true);
+				if (recheck)
+					arp_gw_recheck_entry(dev, rec);
 			}
 			return;
 		}
@@ -1585,6 +1602,48 @@ static void arp_gw_mark_nexthops(struct net *net, void *arg)
 		arp_gw_mark(nhi->fib_nhc.nhc_dev, nhi->fib_nhc.nhc_gw.ipv4,
 			    arg);
 	}
+}
+
+/*
+ * Fail the gateway's ARP entry if it holds neither the protected address
+ * nor an accepted further port. Called where the gateway was unguarded
+ * for a while: its route was away, or arp_project_enable was off, and in
+ * that time any request or reply from the gateway's address could move
+ * the entry. Without this the entry stays where the claimant put it once
+ * protection is back, since nothing judges an entry, only the packets
+ * that would change it. A permanent or noarp entry is the
+ * administrator's and is left alone. Callers hold RTNL.
+ */
+static void arp_gw_recheck_entry(struct net_device *dev,
+				 struct arp_gw_rec *rec)
+{
+	unsigned char ha[MAX_ADDR_LEN];
+	struct neighbour *n;
+	bool keep;
+	u16 state;
+
+	n = ipv4_neigh_lookup(dev, &rec->gw);
+	if (!n)
+		return;
+
+	neigh_ha_snapshot(ha, n, dev);
+	state = READ_ONCE(n->nud_state);
+	if (!(state & NUD_VALID) || (state & (NUD_PERMANENT | NUD_NOARP)))
+		goto out;
+
+	spin_lock_bh(&rec->lock);
+	keep = !rec->protected || rec->addr_len != dev->addr_len ||
+	       !memcmp(rec->protected_hwaddr, ha, dev->addr_len) ||
+	       __arp_gw_alt_match(rec, ha, dev->addr_len);
+	spin_unlock_bh(&rec->lock);
+
+	if (!keep &&
+	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0))
+		pr_warn_ratelimited(ARP_PROJECT
+			"%s: gateway entry held %*phC while unguarded, dropped\n",
+			__func__, dev->addr_len, ha);
+out:
+	neigh_release(n);
 }
 
 /*
@@ -1651,6 +1710,25 @@ static void arp_gw_sync_net(struct net *net)
 	}
 }
 
+/* Every routed record of the namespace, see arp_gw_sync_all(). */
+static void arp_gw_recheck_net(struct net *net)
+{
+	struct net_device *dev;
+	struct arp_gw_dev *gd;
+	struct arp_gw_rec *rec;
+
+	ASSERT_RTNL();
+
+	for_each_netdev(net, dev) {
+		gd = arp_gw_dev_rtnl(dev);
+		if (!gd)
+			continue;
+		list_for_each_entry(rec, &gd->recs, list)
+			if (rec->routed)
+				arp_gw_recheck_entry(dev, rec);
+	}
+}
+
 static void arp_gw_sync_work(struct work_struct *work)
 {
 	struct arp_gw_net *agn = container_of(to_delayed_work(work),
@@ -1658,6 +1736,8 @@ static void arp_gw_sync_work(struct work_struct *work)
 
 	rtnl_lock();
 	arp_gw_sync_net(agn->net);
+	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
+		arp_gw_recheck_net(agn->net);
 	rtnl_unlock();
 }
 
