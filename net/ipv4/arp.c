@@ -1697,31 +1697,24 @@ static void arp_gw_mark_nexthops(struct net *net, void *arg)
 }
 
 /*
- * Fail the gateway's ARP entry if it holds neither the protected address
- * nor an accepted further port. Called where the gateway was unguarded
- * for a while: its route was away, or arp_project_enable was off, and in
- * that time any request or reply from the gateway's address could move
- * the entry. Without this the entry stays where the claimant put it once
- * protection is back, since nothing judges an entry, only the packets
- * that would change it. A permanent or noarp entry is the
- * administrator's and is left alone. Callers hold RTNL.
+ * Fail the gateway's ARP entry n if it holds neither the protected
+ * address nor an accepted further port. A permanent or noarp entry is the
+ * administrator's and is left alone. The update compares again under the
+ * entry's lock, so an entry that moved on to the protected address in
+ * the meantime stays. Returns whether the entry was failed, with what it
+ * held in ha.
  */
-static void arp_gw_recheck_entry(struct net_device *dev,
-				 struct arp_gw_rec *rec)
+static bool arp_gw_settle_entry(struct net_device *dev,
+				struct arp_gw_rec *rec, struct neighbour *n,
+				unsigned char *ha)
 {
-	unsigned char ha[MAX_ADDR_LEN];
-	struct neighbour *n;
 	bool keep;
 	u16 state;
-
-	n = ipv4_neigh_lookup(dev, &rec->gw);
-	if (!n)
-		return;
 
 	neigh_ha_snapshot(ha, n, dev);
 	state = READ_ONCE(n->nud_state);
 	if (!(state & NUD_VALID) || (state & (NUD_PERMANENT | NUD_NOARP)))
-		goto out;
+		return false;
 
 	spin_lock_bh(&rec->lock);
 	keep = !rec->protected || rec->addr_len != dev->addr_len ||
@@ -1729,16 +1722,39 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 	       __arp_gw_alt_match(rec, ha, dev->addr_len);
 	spin_unlock_bh(&rec->lock);
 
-	if (!keep &&
-	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
-		trace_arp_gw_verdict(dev, rec->gw, ha, "ENTRY_DROPPED");
-		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
+	if (keep || neigh_update(n, ha, NUD_FAILED,
+				 NEIGH_UPDATE_F_OVERRIDE |
+				 NEIGH_UPDATE_F_IF_LLADDR, 0))
+		return false;
+
+	trace_arp_gw_verdict(dev, rec->gw, ha, "ENTRY_DROPPED");
+	arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
+	return true;
+}
+
+/*
+ * Settle the gateway's entry where the gateway was unguarded for a
+ * while: its route was away, or arp_project_enable was off, and in that
+ * time any request or reply from the gateway's address could move the
+ * entry. Without this the entry stays where the claimant put it once
+ * protection is back, since nothing judges an entry, only the packets
+ * that would change it. Callers hold RTNL.
+ */
+static void arp_gw_recheck_entry(struct net_device *dev,
+				 struct arp_gw_rec *rec)
+{
+	unsigned char ha[MAX_ADDR_LEN];
+	struct neighbour *n;
+
+	n = ipv4_neigh_lookup(dev, &rec->gw);
+	if (!n)
+		return;
+
+	if (arp_gw_settle_entry(dev, rec, n, ha))
 		pr_warn_ratelimited(ARP_PROJECT
 			"%s: gateway entry held %*phC while unguarded, dropped"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, ha, dev->name, &rec->gw);
-	}
-out:
 	neigh_release(n);
 }
 
@@ -2578,11 +2594,14 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 	/*
 	 * Not an administrative update, so neigh_update() leaves a
 	 * permanent or noarp entry alone: what the administrator set is not
-	 * for a packet off the link to undo. The entry can still change
-	 * between the comparison above and the update, which takes the
-	 * entry's lock only inside neigh_update().
+	 * for a packet off the link to undo. The entry can change between
+	 * the comparison above and the update, the real gateway's answer
+	 * landing in between, so the update compares again under the
+	 * entry's lock and leaves an entry that moved on alone.
 	 */
-	if (!neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
+	if (!neigh_update(n, hwaddr, NUD_FAILED,
+			  NEIGH_UPDATE_F_OVERRIDE | NEIGH_UPDATE_F_IF_LLADDR,
+			  0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
 		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
 		pr_warn(ARP_PROJECT "%s: Deleted gateway from ARP table"
@@ -2833,12 +2852,14 @@ static void arp_gw_verify_work(struct work_struct *work)
  * path that could change the ARP table.
  *
  * Returns true when nothing in the packet may reach the ARP table. The
- * packet itself is still answered.
+ * packet itself is still answered. *settle is set when the packet came
+ * from the gateway's address and the verdict let it through, see
+ * arp_gw_settle_learnt().
  */
 static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 			 __be16 ar_op, __be32 sip, __be32 tip,
 			 unsigned char *sha, unsigned char *tha,
-			 bool print_info)
+			 bool print_info, bool *settle)
 {
 	unsigned char probe_protected[MAX_ADDR_LEN] = { };
 	unsigned char probe_claimant[MAX_ADDR_LEN] = { };
@@ -2934,6 +2955,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 
 	switch (verdict) {
 	case ARP_GW_NOTHING:
+		*settle = true;
 		break;
 	case ARP_GW_PROBING:
 		pr_info_ratelimited(ARP_PROJECT
@@ -3024,6 +3046,34 @@ decided:
 	return is_reply ? ignore_gw_update_by_reply : ignore_gw_update_by_request;
 }
 
+/*
+ * arp_project
+ *
+ * A packet from the gateway's address was let through and has just
+ * reached the table, but the verdict and the update are not one step:
+ * a verification can move the protection to another address in between,
+ * and the table would then keep the address it no longer protects. So
+ * the entry is held against the record once more, after the update,
+ * when whatever moved the protection is either done or still to come;
+ * if it is still to come, the verdict probes the new address and its
+ * answer moves the table.
+ */
+static void arp_gw_settle_learnt(struct net_device *dev, __be32 gw,
+				 struct neighbour *n)
+{
+	unsigned char ha[MAX_ADDR_LEN];
+	struct arp_gw_rec *rec;
+
+	rcu_read_lock();
+	rec = arp_gw_find(dev, gw);
+	if (rec && arp_gw_settle_entry(dev, rec, n, ha))
+		pr_warn_ratelimited(ARP_PROJECT
+			"%s: gateway entry took %*phC as its protection moved on, dropped"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, ha, dev->name, &gw);
+	rcu_read_unlock();
+}
+
 static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 {
 	struct neigh_table *tbl = arp_table(net);
@@ -3040,6 +3090,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	__be32 sip, tip;
 	int addr_type;
 	bool gw_no_learn = false;
+	bool gw_settle = false;
 	bool print_info = false;
 
 	/* arp_rcv below verifies the ARP header and verifies the device
@@ -3192,7 +3243,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	 */
 	if (arp_project_enable)
 		gw_no_learn = arp_gw_check(skb, dev, arp->ar_op, sip, tip,
-					   sha, tha, print_info);
+					   sha, tha, print_info, &gw_settle);
 
 	if (arp->ar_op == htons(ARPOP_REQUEST) &&
 	    ip_route_input_noref(skb, tip, sip, 0, dev) == 0) {
@@ -3336,6 +3387,8 @@ update_tables:
 			state = NUD_STALE;
 		neigh_update(n, sha, state,
 			     override ? NEIGH_UPDATE_F_OVERRIDE : 0, 0);
+		if (gw_settle)	/* arp_project */
+			arp_gw_settle_learnt(dev, sip, n);
 		neigh_release(n);
 	}
 
