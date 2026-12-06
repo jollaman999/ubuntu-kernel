@@ -302,7 +302,9 @@ answers never reach the ARP table, and a gateway that fails over to it
 is cut off. Keep 1 where the gateway may answer from more than one
 address, and set 0 where it is known to answer from one. Turning it to 0
 drops every accepted further port in every namespace, so each is judged
-under the stricter rule on its next claim.
+under the stricter rule on its next claim. A gateway taken in place of
+the protected one, replaced or changed while its route was away, starts
+with no further ports either: those were the old gateway's.
 
 ``allow_gw_hwaddr_change`` off still lets one replacement through: on
 the first verdict after the gateway's route came back, see `Limits`_.
