@@ -5185,3 +5185,7 @@ void __init arp_init(void)
 	pr_info(ARP_PROJECT "v%s (C) 2017-2026 jollaman999\n",
 		ARP_PROJECT_VERSION);
 }
+
+#if IS_ENABLED(CONFIG_ARP_PROJECT_KUNIT_TEST)
+#include "arp_project_kunit.c"
+#endif

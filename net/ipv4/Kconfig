@@ -12,6 +12,18 @@ config IP_MULTICAST
 	  information about the MBONE is on the WWW at
 	  <https://www.savetz.com/mbone/>. For most people, it's safe to say N.
 
+config ARP_PROJECT_KUNIT_TEST
+	bool "KUnit tests for arp_project" if !KUNIT_ALL_TESTS
+	depends on KUNIT=y
+	default KUNIT_ALL_TESTS
+	help
+	  Tests of arp_project's verdicts that need no packets: how a
+	  verification is judged, which answers count as asked for, the
+	  further ports of a gateway and the times its record keeps. They
+	  run at boot. See Documentation/networking/arp_project.rst.
+
+	  If unsure, say N.
+
 config IP_ADVANCED_ROUTER
 	bool "IP: advanced router"
 	help
