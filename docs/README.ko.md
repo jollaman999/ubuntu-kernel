@@ -9,7 +9,7 @@ Ubuntu 26.10 (stonking) 커널에 **arp_project** 를 얹은 트리다.
 | upstream stable | 아직 없음. `v7.4` 가 아직 안 나왔다 |
 | 패키지 버전 | `7.4.0-4.4` → `uname -r` 은 `7.4.0-4-generic` |
 | 이전 라인 | 7.3.x 작업은 `linux-7.3` 브랜치에 `7.3.0-27.27` 까지, 7.2.x 작업은 `linux-7.2` 브랜치에 `7.2.3-11.11` 까지 남아 있다 |
-| 추가 기능 | arp_project 4.1 |
+| 추가 기능 | arp_project 4.2 |
 
 ## arp_project
 
