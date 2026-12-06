@@ -99,8 +99,11 @@ and ``ignore_gw_update_by_reply`` are set, see `Switches`_::
 
   sender hardware address accepted as another port of the gateway?
      a reply this host asked for   -> pass it on
-     a reply nobody asked for      -> drop it from the accepted ports,
+     a reply nobody asked for, from the
+     port's own link source        -> drop it from the accepted ports,
                                       leave the ARP table as it is
+     a reply nobody asked for, from
+     another link source           -> refuse it, the port stays
      a request                     -> answer it, keep the table as it is
 
   somebody else is claiming the gateway
@@ -124,6 +127,15 @@ frame, and failing the entry on it would let one forged reply throw out
 a real port's entry and send this host back to broadcasting, which is
 the race to answer first all over again. A real port proves itself
 again on the next broadcast.
+
+On Ethernet a packet only counts as coming from its sender hardware
+address when the frame's link source is that same address. A frame that
+says otherwise may not be the port's at all, so an unasked reply like
+that does not cost the port its place; anybody on the link could send
+one to throw a real port out. It is refused all the same, so whoever
+sends it cannot hold the table on the port's address. The same rule
+keeps such a frame from setting the first protected address, opening a
+verification or counting as an answer to a probe.
 
 When the table holds nothing yet, the first address is taken from the
 reply itself: on the reply that first resolves the gateway the neighbour

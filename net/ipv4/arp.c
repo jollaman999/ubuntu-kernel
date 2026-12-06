@@ -2072,15 +2072,25 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	 * sending the reply that would have it dropped. It is answered, but
 	 * the table only goes to a further port on an answer this host
 	 * asked for.
+	 *
+	 * An unasked reply whose link source is not its sender may not
+	 * even be the port's own, so it does not cost the port its place:
+	 * anybody on the link could send one to throw a real further port
+	 * out. It is kept off the table all the same, or whoever sends it
+	 * could hold the table on the port's address.
 	 */
 	if (__arp_gw_alt_match(rec, sha, dev->addr_len)) {
 		if (!is_reply) {
 			verdict = ARP_GW_HOLD;
-		} else if (trusted && !(for_us &&
-				__arp_gw_asked_for(rec, sha, dev->addr_len))) {
-			__arp_gw_alt_remove(rec, sha, dev->addr_len);
-			memcpy(blocked, sha, dev->addr_len);
-			verdict = ARP_GW_EVICTED;
+		} else if (!(for_us &&
+			     __arp_gw_asked_for(rec, sha, dev->addr_len))) {
+			if (trusted) {
+				__arp_gw_alt_remove(rec, sha, dev->addr_len);
+				memcpy(blocked, sha, dev->addr_len);
+				verdict = ARP_GW_EVICTED;
+			} else {
+				verdict = ARP_GW_UNSOLICITED;
+			}
 		}
 		spin_unlock_bh(&rec->lock);
 		return verdict;
