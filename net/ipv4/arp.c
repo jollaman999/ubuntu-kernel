@@ -164,6 +164,30 @@ static unsigned int attacker_timeout;
 #define ATTACKER_TIMEOUT_MAX 86400
 
 /*
+ * The variables above, and allow_gw_hwaddr_change and
+ * allow_multi_gw_hwaddr below, are what /sys/kernel/arp_project shows
+ * and the values a new network namespace starts out with. What decides
+ * is the namespace's own copy: writing a file in /sys/kernel/arp_project
+ * sets it in every namespace, and a namespace changes its own with
+ * net.ipv4.arp_project.*, see arp_gw_sysctl_init(). Read with
+ * ARP_CFG(), written with WRITE_ONCE().
+ */
+struct arp_gw_cfg {
+	int		enable;
+	int		print_info;
+	int		ignore_by_request;
+	int		ignore_by_reply;
+	int		ignore_proxy;
+	int		ignore_redirect;
+	int		allow_change;
+	int		allow_multi;
+	unsigned int	attacker_timeout;
+};
+
+static struct arp_gw_cfg *arp_cfg(const struct net *net);
+#define ARP_CFG(net, field)	READ_ONCE(arp_cfg(net)->field)
+
+/*
  *	Interface to generic neighbour cache.
  */
 static u32 arp_hash(const void *pkey, const struct net_device *dev, __u32 *hash_rnd);
@@ -436,7 +460,8 @@ static void arp_send_dst(int type, int ptype, __be32 dest_ip,
 	 * One rate limit check per packet, so a flood of ARP leaves a few
 	 * packets in the log rather than thousands.
 	 */
-	if (arp_project_enable && print_arp_info && __ratelimit(&arp_print_rs))
+	if (ARP_CFG(dev_net(dev), enable) && ARP_CFG(dev_net(dev), print_info) &&
+	    __ratelimit(&arp_print_rs))
 		arp_print_info(dev, arp_hdr(skb), 1);
 
 	skb_dst_set(skb, dst_clone(dst));
@@ -1151,7 +1176,7 @@ static void arp_gw_asked(struct net_device *dev, __be32 target,
 {
 	struct arp_gw_rec *rec;
 
-	if (!arp_project_enable)
+	if (!ARP_CFG(dev_net(dev), enable))
 		return;
 
 	rcu_read_lock();
@@ -1180,7 +1205,8 @@ bool arp_gw_redirect_refused(struct net_device *dev, __be32 old_gw,
 {
 	bool refused;
 
-	if (!arp_project_enable || !ignore_gw_redirect)
+	if (!ARP_CFG(dev_net(dev), enable) ||
+	    !ARP_CFG(dev_net(dev), ignore_redirect))
 		return false;
 
 	refused = arp_gw_find(dev, old_gw) && !arp_gw_find(dev, new_gw);
@@ -1484,30 +1510,25 @@ static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 }
 
 /*
- * Every device in every namespace, for clear_gw_hwaddr. The entries of
- * the gateways go with what was protected, see arp_gw_fail_entry().
+ * Every device of a namespace, for clear_gw_hwaddr. The entries of the
+ * gateways go with what was protected, see arp_gw_fail_entry().
  */
-static void arp_gw_forget_all(void)
+static void arp_gw_net_forget(struct net *net)
 {
 	struct net_device *dev;
-	struct net *net;
 
-	down_read(&net_rwsem);
 	rcu_read_lock();
-	for_each_net(net) {
-		for_each_netdev_rcu(net, dev) {
-			struct arp_gw_dev *gd = arp_gw_dev_of(dev);
-			struct arp_gw_rec *rec;
+	for_each_netdev_rcu(net, dev) {
+		struct arp_gw_dev *gd = arp_gw_dev_of(dev);
+		struct arp_gw_rec *rec;
 
-			if (!gd)
-				continue;
-			arp_gw_forget_recs(gd);
-			list_for_each_entry_rcu(rec, &gd->recs, list)
-				arp_gw_fail_entry(dev, rec->gw);
-		}
+		if (!gd)
+			continue;
+		arp_gw_forget_recs(gd);
+		list_for_each_entry_rcu(rec, &gd->recs, list)
+			arp_gw_fail_entry(dev, rec->gw);
 	}
 	rcu_read_unlock();
-	up_read(&net_rwsem);
 }
 
 static void arp_gw_forget_alts(struct arp_gw_dev *gd)
@@ -1523,29 +1544,24 @@ static void arp_gw_forget_alts(struct arp_gw_dev *gd)
 }
 
 /*
- * allow_multi_gw_hwaddr has just been turned off. The further ports it
- * let in would otherwise stay accepted, every answer from them passing
- * as the gateway's, under a setting that says a second live address is
- * an attack. They are dropped in every namespace, so the next claim from
+ * allow_multi_gw_hwaddr has just been turned off in a namespace. The
+ * further ports it let in would otherwise stay accepted, every answer
+ * from them passing as the gateway's, under a setting that says a second
+ * live address is an attack. They are dropped, so the next claim from
  * one of them is verified and judged under the stricter rule.
  */
-static void arp_gw_forget_alts_all(void)
+static void arp_gw_net_forget_alts(struct net *net)
 {
 	struct net_device *dev;
-	struct net *net;
 
-	down_read(&net_rwsem);
 	rcu_read_lock();
-	for_each_net(net) {
-		for_each_netdev_rcu(net, dev) {
-			struct arp_gw_dev *gd = arp_gw_dev_of(dev);
+	for_each_netdev_rcu(net, dev) {
+		struct arp_gw_dev *gd = arp_gw_dev_of(dev);
 
-			if (gd)
-				arp_gw_forget_alts(gd);
-		}
+		if (gd)
+			arp_gw_forget_alts(gd);
 	}
 	rcu_read_unlock();
-	up_read(&net_rwsem);
 }
 
 /* Entries in the block list of a namespace, see arp_set_attacker(). */
@@ -1603,11 +1619,15 @@ struct arp_gw_net {
 	spinlock_t		attacker_lock;	/* attackers[] */
 	struct arp_attacker	attackers[ARP_ATTACKER_SLOTS];
 
-	/* ARP_GW_NET_RECHECK: see arp_gw_sync_all() */
+	/* ARP_GW_NET_RECHECK: see arp_gw_net_recheck() */
 	unsigned long		flags;
 
 	/* When the last walk of the routes started, see ARP_GW_SYNC_GAP. */
 	unsigned long		synced_at;
+
+	/* The namespace's settings, see struct arp_gw_cfg. */
+	struct arp_gw_cfg	cfg;
+	struct ctl_table_header	*sysctl_hdr;
 
 	/*
 	 * The memory cgroup of whoever made the namespace. The records are
@@ -1621,6 +1641,15 @@ struct arp_gw_net {
 
 static unsigned int arp_gw_net_id __read_mostly;
 
+static struct arp_gw_cfg *arp_cfg(const struct net *net)
+{
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
+
+	return &agn->cfg;
+}
+
+static int arp_gw_sysctl_init(struct net *net, struct arp_gw_net *agn);
+static void arp_gw_sysctl_exit(struct arp_gw_net *agn);
 
 static void arp_gw_verify_work(struct work_struct *work);
 static void arp_gw_recheck_entry(struct net_device *dev,
@@ -1649,14 +1678,14 @@ static void arp_gw_proc_exit(struct net *net);
  * With arp_project_enable off the records decide nothing, so the routes
  * are not followed at all and the lists only show what they held when
  * it went off. Turning it back on syncs every namespace once, see
- * arp_gw_sync_all().
+ * arp_gw_net_recheck().
  */
 static void arp_gw_sync_later(struct arp_gw_net *agn)
 {
 	unsigned long synced_at = READ_ONCE(agn->synced_at);
 	unsigned long delay = ARP_GW_SYNC_DELAY;
 
-	if (!arp_project_enable)
+	if (!READ_ONCE(agn->cfg.enable))
 		return;
 
 	if (arp_within(synced_at, ARP_GW_SYNC_GAP))
@@ -1671,31 +1700,27 @@ void arp_gw_routes_changed(struct net *net)
 }
 
 /*
- * arp_project_enable has just been turned on. Whatever the routes did
- * while it was off went unfollowed, so every namespace is synced now
- * rather than at its next route change.
+ * arp_project_enable has just been turned on in a namespace. Whatever
+ * the routes did while it was off went unfollowed, so the namespace is
+ * synced now rather than at its next route change.
  *
  * Nothing judged the gateways' packets while it was off either, so
  * the sync also fails every gateway entry that was moved away from the
  * protected address meanwhile, see arp_gw_recheck_entry().
  *
- * A namespace is on net_namespace_list only between the end of its
- * pernet init and the start of its teardown (setup_net() and
- * cleanup_net() in net/core/net_namespace.c), so under net_rwsem the
- * walk never queues the work of one whose exit has already cancelled it.
+ * Callers either walk net_namespace_list under net_rwsem, which a
+ * namespace is only on between the end of its pernet init and the start
+ * of its teardown (setup_net() and cleanup_net() in
+ * net/core/net_namespace.c), or write the namespace's own sysctl, which
+ * is gone before its exit runs. Either way this never queues the work of
+ * a namespace whose exit has already disabled it.
  */
-static void arp_gw_sync_all(void)
+static void arp_gw_net_recheck(struct net *net)
 {
-	struct net *net;
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
-	down_read(&net_rwsem);
-	for_each_net(net) {
-		struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
-
-		set_bit(ARP_GW_NET_RECHECK, &agn->flags);
-		mod_delayed_work(system_percpu_wq, &agn->sync_work, 0);
-	}
-	up_read(&net_rwsem);
+	set_bit(ARP_GW_NET_RECHECK, &agn->flags);
+	mod_delayed_work(system_percpu_wq, &agn->sync_work, 0);
 }
 
 /*
@@ -1983,7 +2008,7 @@ static void arp_gw_sync_net(struct net *net)
 	}
 }
 
-/* Every routed record of the namespace, see arp_gw_sync_all(). */
+/* Every routed record of the namespace, see arp_gw_net_recheck(). */
 static void arp_gw_recheck_net(struct net *net)
 {
 	struct net_device *dev;
@@ -2042,6 +2067,23 @@ static int __net_init arp_gw_net_init(struct net *net)
 	agn->nh_nb.notifier_call = arp_gw_nexthop_event;
 	agn->memcg = get_mem_cgroup_from_current();
 
+	/*
+	 * A namespace starts out with what /sys/kernel/arp_project shows.
+	 * One made while a file there is being written can miss that
+	 * write; the file can simply be written again.
+	 */
+	agn->cfg = (struct arp_gw_cfg) {
+		.enable			= READ_ONCE(arp_project_enable),
+		.print_info		= READ_ONCE(print_arp_info),
+		.ignore_by_request	= READ_ONCE(ignore_gw_update_by_request),
+		.ignore_by_reply	= READ_ONCE(ignore_gw_update_by_reply),
+		.ignore_proxy		= READ_ONCE(ignore_proxy_arp),
+		.ignore_redirect	= READ_ONCE(ignore_gw_redirect),
+		.allow_change		= READ_ONCE(allow_gw_hwaddr_change),
+		.allow_multi		= READ_ONCE(allow_multi_gw_hwaddr),
+		.attacker_timeout	= READ_ONCE(attacker_timeout),
+	};
+
 	err = register_nexthop_notifier(net, &agn->nh_nb, NULL);
 	if (err)
 		goto err_memcg;
@@ -2050,8 +2092,14 @@ static int __net_init arp_gw_net_init(struct net *net)
 	if (err)
 		goto err_notifier;
 
+	err = arp_gw_sysctl_init(net, agn);
+	if (err)
+		goto err_proc;
+
 	return 0;
 
+err_proc:
+	arp_gw_proc_exit(net);
 err_notifier:
 	unregister_nexthop_notifier(net, &agn->nh_nb);
 err_memcg:
@@ -2061,8 +2109,9 @@ err_memcg:
 
 /*
  * The FIB of the namespace is gone by now, its pernet exit running ahead
- * of this one, and the namespace is off the list arp_gw_sync_all()
- * walks, so nothing should queue the sync work again.
+ * of this one, the namespace is off the list the writers of
+ * /sys/kernel/arp_project walk, and its sysctl went first below, so
+ * nothing should queue the sync work again.
  *
  * So are the devices, so no packet opens a verification and arms
  * verify_work again, though the work re-arms itself at the end of a run.
@@ -2078,6 +2127,7 @@ static void __net_exit arp_gw_net_exit(struct net *net)
 {
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
+	arp_gw_sysctl_exit(agn);
 	arp_gw_proc_exit(net);
 	unregister_nexthop_notifier(net, &agn->nh_nb);
 	disable_delayed_work_sync(&agn->sync_work);
@@ -2181,6 +2231,7 @@ static unsigned long __arp_gw_next_event(const struct arp_gw_rec *rec)
  * verdict calls for. Callers hold rec->lock.
  */
 static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
+					  const struct arp_gw_cfg *cfg,
 					  u8 addr_len,
 					  unsigned char *claimant_out)
 {
@@ -2209,14 +2260,14 @@ static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
 		 * be live, where refusing it only keeps the table on the
 		 * ports already accepted.
 		 */
-		if (!allow_multi_gw_hwaddr)
+		if (!READ_ONCE(cfg->allow_multi))
 			verdict = ARP_GW_ATTACKER;
 		else if (__arp_gw_alt_store(rec, rec->claimant_hwaddr,
 					    addr_len))
 			verdict = ARP_GW_COGATEWAY;
 		else
 			verdict = ARP_GW_PORTS_FULL;
-	} else if (allow_gw_hwaddr_change) {
+	} else if (READ_ONCE(cfg->allow_change)) {
 		memcpy(rec->protected_hwaddr, rec->claimant_hwaddr, addr_len);
 		__arp_gw_alts_clear(rec);
 		verdict = ARP_GW_RELEARNED;
@@ -2565,7 +2616,7 @@ static struct arp_gw_net *arp_attacker_net(const struct net_device *dev)
  */
 static unsigned int __arp_attacker_expire(struct arp_gw_net *agn)
 {
-	unsigned int timeout = READ_ONCE(attacker_timeout);
+	unsigned int timeout = READ_ONCE(agn->cfg.attacker_timeout);
 	struct arp_attacker *slot;
 	unsigned int dropped = 0;
 	u64 now = get_jiffies_64();
@@ -2688,20 +2739,38 @@ static bool arp_attacker_forget(const struct net_device *dev,
 	return found;
 }
 
-/* Every namespace, for clear_attacker_hwaddr. */
-static void arp_clear_attackers(void)
+/* The block list of a namespace, for clear_attacker_hwaddr. */
+static void arp_gw_net_clear_attackers(struct net *net)
 {
-	struct arp_gw_net *agn;
-	struct net *net;
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
-	down_read(&net_rwsem);
-	for_each_net(net) {
-		agn = net_generic(net, arp_gw_net_id);
+	spin_lock_bh(&agn->attacker_lock);
+	memset(agn->attackers, 0, sizeof(agn->attackers));
+	spin_unlock_bh(&agn->attacker_lock);
+}
+
+/*
+ * attacker_timeout of a namespace is about to become val. Every entry
+ * starts counting the new timeout now, so the clocks are moved before
+ * the new value is out. An entry checked in between is still timed by
+ * the old value from now, which only keeps it longer; the other way
+ * round, the new value would be read against the old start and could
+ * drop it at once.
+ */
+static void arp_gw_net_set_timeout(struct net *net, unsigned int val)
+{
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
+	u64 now = get_jiffies_64();
+	int i;
+
+	if (val) {
 		spin_lock_bh(&agn->attacker_lock);
-		memset(agn->attackers, 0, sizeof(agn->attackers));
+		for (i = 0; i < ARP_ATTACKER_SLOTS; i++)
+			if (agn->attackers[i].addr_len)
+				agn->attackers[i].timed_from = now;
 		spin_unlock_bh(&agn->attacker_lock);
 	}
-	up_read(&net_rwsem);
+	WRITE_ONCE(agn->cfg.attacker_timeout, val);
 }
 
 /* Drop every entry belonging to a device that is going away. */
@@ -2953,11 +3022,12 @@ static bool arp_gw_verify_step(struct net_device *dev,
 	spin_lock_bh(&rec->lock);
 	if (!rec->verifying) {
 		/* Nothing open on this record. */
-	} else if (!READ_ONCE(rec->routed) || !arp_project_enable ||
+	} else if (!READ_ONCE(rec->routed) || !ARP_CFG(dev_net(dev), enable) ||
 		   rec->addr_len != dev->addr_len) {
 		__arp_gw_verify_reset(rec);
 	} else if (__arp_gw_judge_due(rec)) {
-		verdict = __arp_gw_judge(rec, dev->addr_len, claimant);
+		verdict = __arp_gw_judge(rec, arp_cfg(dev_net(dev)),
+					 dev->addr_len, claimant);
 		if (verdict == ARP_GW_RELEARNED || verdict == ARP_GW_MOVED) {
 			/* As arp_gw_asked() does, for the probe below. */
 			memcpy(rec->asked_one_hwaddr, claimant, dev->addr_len);
@@ -3226,7 +3296,8 @@ decided:
 
 	arp_gw_count(dev, LINUX_MIB_ARPGWREFUSED);
 
-	return is_reply ? ignore_gw_update_by_reply : ignore_gw_update_by_request;
+	return is_reply ? ARP_CFG(dev_net(dev), ignore_by_reply) :
+			  ARP_CFG(dev_net(dev), ignore_by_request);
 }
 
 /*
@@ -3334,7 +3405,8 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	 * covers the line arp_gw_check() adds, so a packet's gateway line
 	 * only comes with the packet's own line.
 	 */
-	if (arp_project_enable && print_arp_info && __ratelimit(&arp_print_rs)) {
+	if (ARP_CFG(net, enable) && ARP_CFG(net, print_info) &&
+	    __ratelimit(&arp_print_rs)) {
 		print_info = true;
 		arp_print_info(dev, arp, 0);
 	}
@@ -3423,7 +3495,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	 * The packet goes on being handled and only the ARP table is held
 	 * back, which is what the ignore_gw_update_by_* names say.
 	 */
-	if (arp_project_enable)
+	if (ARP_CFG(net, enable))
 		gw_no_learn = arp_gw_check(skb, dev, arp->ar_op, sip, tip,
 					   sha, tha, print_info, &gw_settle);
 
@@ -3476,7 +3548,8 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 				 * still updates the table below like any other
 				 * request that is not for this host.
 				 */
-				if (arp_project_enable && ignore_proxy_arp) {
+				if (ARP_CFG(net, enable) &&
+				    ARP_CFG(net, ignore_proxy)) {
 					pr_info_ratelimited(ARP_PROJECT
 						"%s: Ignoring proxy ARP...\n",
 						__func__);
@@ -4350,9 +4423,10 @@ static ssize_t how_to_use_show(struct kobject *kobj,
 "from being taken over by ARP spoofing.\n"
 "\n"
 "Flags take 0 or 1, timeouts take seconds. Defaults are in brackets.\n"
-"These are one setting for the whole machine, not per interface and\n"
-"not per network namespace. Protected addresses are kept for each\n"
-"gateway of each device; each namespace has a block list of 16\n"
+"Written here a setting goes to every network namespace, and new ones\n"
+"start with it; a namespace sets its own, the clear files too, with\n"
+"sysctl net.ipv4.arp_project.<file>. Protected addresses are kept for\n"
+"each gateway of each device; each namespace has a block list of 16\n"
 "slots, each entry for one device.\n"
 "\n"
 "  arp_project_enable          [1] the whole thing on or off\n"
@@ -4392,7 +4466,8 @@ static ssize_t how_to_use_show(struct kobject *kobj,
 "  protected_gw_hwaddr    read  ifindex, gateway address, the\n"
 "                               hardware address being protected and\n"
 "                               the namespace inode, one line per\n"
-"                               gateway a route goes through\n"
+"                               gateway a route goes through, once\n"
+"                               its address is learnt\n"
 "  alt_gw_hwaddr          read  the further ports accepted for each\n"
 "                               gateway, in the same shape: the rest\n"
 "                               of a gateway that answers from more\n"
@@ -4428,9 +4503,11 @@ static ssize_t how_to_use_ko_show(struct kobject *kobj,
 "arp_project " ARP_PROJECT_VERSION " - 경로가 거치는 게이트웨이가 남의 하드웨어\n"
 "주소로 넘어가는 것을 막는다.\n"
 "\n"
-"스위치는 0 또는 1, 시간은 초. 대괄호가 기본값이다. 아래 설정은 전부\n"
-"시스템 전역이다. 보호 기록은 장치의 게이트웨이마다 따로 두고, 차단\n"
-"목록은 네임스페이스마다 16칸을 그 장치들이 나눠 쓴다.\n"
+"스위치는 0 또는 1, 시간은 초. 대괄호가 기본값이다. 여기 쓰면 모든\n"
+"네트워크 네임스페이스에 적용되고 새 네임스페이스도 그 값으로 시작한다.\n"
+"한 네임스페이스만 바꾸려면 clear 파일까지 sysctl\n"
+"net.ipv4.arp_project.<파일> 로 쓴다. 보호 기록은 장치의 게이트웨이마다\n"
+"따로 두고, 차단 목록은 네임스페이스마다 16칸을 그 장치들이 나눠 쓴다.\n"
 "\n"
 "  arp_project_enable          [1] 전체 on/off\n"
 "  print_arp_info              [0] ARP 패킷을 로그에 덤프, 패킷 단위로\n"
@@ -4443,7 +4520,8 @@ static ssize_t how_to_use_ko_show(struct kobject *kobj,
 "  ignore_gw_redirect          [1] 보호 게이트웨이에서 보호 안 된 next\n"
 "                                  hop 으로 옮기는 ICMP redirect 무시\n"
 "  allow_gw_hwaddr_change      [0] 옛 게이트웨이가 사라진 것이\n"
-"                                  확인되면 새 주소를 받아들일지. 0 이어도\n"
+"                                  확인되면 새 주소를 받아들일지. 0 은\n"
+"                                  거부하고 clear_gw_hwaddr 를 기다리되,\n"
 "                                  경로가 돌아온 뒤 첫 판정에서는 받는다\n"
 "  allow_multi_gw_hwaddr       [1] 두 번째 주소가 또 하나의 게이트웨이\n"
 "                                  포트임을 증명하면 8개까지 받아들인다\n"
@@ -4453,8 +4531,8 @@ static ssize_t how_to_use_ko_show(struct kobject *kobj,
 "                                  살아 있는 공격자도 같은 길로 들어온다.\n"
 "                                  0 은 두 번째 응답을 진짜 HA 포트까지\n"
 "                                  차단하고, 받아 둔 포트를 지운다\n"
-"  attacker_timeout            [0] 차단 유지 초, 최대 86400. 0 은 손으로\n"
-"                                  풀 때까지\n"
+"  attacker_timeout            [0] 차단 유지 초, 최대 86400. 0 은\n"
+"                                  clear_attacker_hwaddr 를 쓸 때까지\n"
 "\n"
 "아래 읽기 파일은 모든 네임스페이스를 보여 주고 root 만 읽으며 한\n"
 "페이지까지다. /proc/net/arp_project/ 의 protected_gw, alt_gw,\n"
@@ -4462,19 +4540,18 @@ static ssize_t how_to_use_ko_show(struct kobject *kobj,
 "\n"
 "  protected_gw_hwaddr    읽기   ifindex, 게이트웨이 주소, 보호 중인\n"
 "                                하드웨어 주소, 네임스페이스 inode 를\n"
-"                                한 줄씩. 경로가 거치는 게이트웨이마다\n"
+"                                한 줄씩. 주소를 배운 게이트웨이마다\n"
 "  alt_gw_hwaddr          읽기   게이트웨이마다 추가로 받아들인 포트를\n"
-"                                같은 형식으로. 게이트웨이당 8개까지.\n"
-"                                주소 여러 개로 답하는 게이트웨이는\n"
-"                                protected_gw_hwaddr 만으로는 절반만\n"
-"                                보이고, 나머지가 여기 있다\n"
+"                                같은 형식으로. 주소 여러 개로 답하는\n"
+"                                게이트웨이의 나머지 주소\n"
 "  clear_gw_hwaddr        1 쓰기 보호 기록을 지우고 다시 학습한다.\n"
 "                                공유기를 실제로 교체했거나, 부팅\n"
 "                                시점에 이미 공격당하고 있었으면 필요\n"
 "  detected_attacker_hwaddr\n"
 "                         읽기   차단된 호스트의 ifindex, 하드웨어\n"
-"                                주소, 네임스페이스 inode.\n"
-"                                네임스페이스마다 16개까지\n"
+"                                주소, 네임스페이스 inode. 네임스페이스\n"
+"                                마다 16개까지, 넘치면 가장 오래된 것이\n"
+"                                밀려난다\n"
 "  clear_attacker_hwaddr  1 쓰기 차단을 전부 해제한다\n"
 "\n"
 "무엇을 판정했는지는 커널 로그로 간다:  dmesg | grep arp_project\n"
@@ -4492,14 +4569,71 @@ static struct kobj_attribute arp_project_version_attr =
 	__ATTR_RO(arp_project_version);
 
 /*
- * A flag whose store calls hook(val) once the value has changed, for a
- * flag that has to bring existing state in line with the new setting.
+ * Serialises the writers of the settings, so that a setting and what its
+ * change has to bring in line (arp_gw_enable_changed() and the like) are
+ * done by one writer at a time, whether it writes /sys/kernel/arp_project
+ * or a namespace's sysctl.
  */
-#define ARP_PROJECT_FLAG_ATTR_HOOK(name, hook)				\
+static DEFINE_MUTEX(arp_cfg_mutex);
+
+static void arp_gw_enable_changed(struct net *net, int val)
+{
+	if (val)
+		arp_gw_net_recheck(net);
+}
+
+static void arp_gw_allow_multi_changed(struct net *net, int val)
+{
+	if (!val)
+		arp_gw_net_forget_alts(net);
+}
+
+/* fn on every namespace, under net_rwsem. Callers hold arp_cfg_mutex. */
+static void arp_gw_for_each_net(void (*fn)(struct net *net))
+{
+	struct net *net;
+
+	down_read(&net_rwsem);
+	for_each_net(net)
+		fn(net);
+	up_read(&net_rwsem);
+}
+
+/*
+ * Set the setting at off in struct arp_gw_cfg to val in every namespace,
+ * calling hook(net, val) in each one where it changed. Callers hold
+ * arp_cfg_mutex.
+ */
+static void arp_gw_cfg_set_all(size_t off, int val,
+			       void (*hook)(struct net *net, int val))
+{
+	struct net *net;
+
+	down_read(&net_rwsem);
+	for_each_net(net) {
+		int *field = (void *)arp_cfg(net) + off;
+
+		if (READ_ONCE(*field) == val)
+			continue;
+		WRITE_ONCE(*field, val);
+		if (hook)
+			hook(net, val);
+	}
+	up_read(&net_rwsem);
+}
+
+/*
+ * A flag of /sys/kernel/arp_project: name is the value shown and the one
+ * new namespaces start with, field its copy in struct arp_gw_cfg, which
+ * a write sets in every namespace, calling hook (or nothing, when NULL)
+ * in each one where it changed. Reading shows name, which a namespace
+ * that changed its own sysctl since no longer follows.
+ */
+#define ARP_PROJECT_FLAG_ATTR_HOOK(name, field, hook)			\
 static ssize_t name##_show(struct kobject *kobj,			\
 			   struct kobj_attribute *attr, char *buf)	\
 {									\
-	return sysfs_emit(buf, "%d\n", name);				\
+	return sysfs_emit(buf, "%d\n", READ_ONCE(name));		\
 }									\
 static ssize_t name##_store(struct kobject *kobj,			\
 			    struct kobj_attribute *attr,		\
@@ -4512,46 +4646,33 @@ static ssize_t name##_store(struct kobject *kobj,			\
 	if (rc)								\
 		return rc;						\
 									\
-	if (name != val) {						\
-		name = val;						\
+	mutex_lock(&arp_cfg_mutex);					\
+	if (READ_ONCE(name) != val) {					\
+		WRITE_ONCE(name, val);					\
 		pr_info(ARP_PROJECT "%s: %s\n", __stringify(name),	\
 			val ? "Enabled" : "Disabled");			\
-		hook(val);						\
 	}								\
+	arp_gw_cfg_set_all(offsetof(struct arp_gw_cfg, field), val,	\
+			   hook);					\
+	mutex_unlock(&arp_cfg_mutex);					\
 									\
 	return count;							\
 }									\
 static struct kobj_attribute name##_attr = __ATTR_RW(name)
 
-static void arp_project_flag_changed(bool val)
-{
-}
+#define ARP_PROJECT_FLAG_ATTR(name, field)				\
+	ARP_PROJECT_FLAG_ATTR_HOOK(name, field, NULL)
 
-#define ARP_PROJECT_FLAG_ATTR(name)					\
-	ARP_PROJECT_FLAG_ATTR_HOOK(name, arp_project_flag_changed)
+ARP_PROJECT_FLAG_ATTR_HOOK(arp_project_enable, enable, arp_gw_enable_changed);
+ARP_PROJECT_FLAG_ATTR(print_arp_info, print_info);
+ARP_PROJECT_FLAG_ATTR(ignore_gw_update_by_request, ignore_by_request);
+ARP_PROJECT_FLAG_ATTR(ignore_gw_update_by_reply, ignore_by_reply);
+ARP_PROJECT_FLAG_ATTR(ignore_proxy_arp, ignore_proxy);
+ARP_PROJECT_FLAG_ATTR(ignore_gw_redirect, ignore_redirect);
 
-static void arp_project_enable_changed(bool val)
-{
-	if (val)
-		arp_gw_sync_all();
-}
-
-static void allow_multi_gw_hwaddr_changed(bool val)
-{
-	if (!val)
-		arp_gw_forget_alts_all();
-}
-
-ARP_PROJECT_FLAG_ATTR_HOOK(arp_project_enable, arp_project_enable_changed);
-ARP_PROJECT_FLAG_ATTR(print_arp_info);
-ARP_PROJECT_FLAG_ATTR(ignore_gw_update_by_request);
-ARP_PROJECT_FLAG_ATTR(ignore_gw_update_by_reply);
-ARP_PROJECT_FLAG_ATTR(ignore_proxy_arp);
-ARP_PROJECT_FLAG_ATTR(ignore_gw_redirect);
-
-ARP_PROJECT_FLAG_ATTR(allow_gw_hwaddr_change);
-ARP_PROJECT_FLAG_ATTR_HOOK(allow_multi_gw_hwaddr,
-			   allow_multi_gw_hwaddr_changed);
+ARP_PROJECT_FLAG_ATTR(allow_gw_hwaddr_change, allow_change);
+ARP_PROJECT_FLAG_ATTR_HOOK(allow_multi_gw_hwaddr, allow_multi,
+			   arp_gw_allow_multi_changed);
 
 /*
  * The read files below list every namespace at once, so they are for
@@ -4704,7 +4825,9 @@ static ssize_t clear_gw_hwaddr_store(struct kobject *kobj,
 	if (!val)
 		return -EINVAL;
 
-	arp_gw_forget_all();
+	mutex_lock(&arp_cfg_mutex);
+	arp_gw_for_each_net(arp_gw_net_forget);
+	mutex_unlock(&arp_cfg_mutex);
 
 	pr_info(ARP_PROJECT "%s: Protected gateway addresses are cleared.\n", __func__);
 
@@ -4722,6 +4845,7 @@ static ssize_t attacker_timeout_store(struct kobject *kobj,
 				      struct kobj_attribute *attr,
 				      const char *buf, size_t count)
 {
+	struct net *net;
 	unsigned int val;
 	int rc;
 
@@ -4731,31 +4855,13 @@ static ssize_t attacker_timeout_store(struct kobject *kobj,
 	if (val > ATTACKER_TIMEOUT_MAX)
 		return -EINVAL;
 
-	/*
-	 * Every entry starts counting the new timeout now, so the clocks
-	 * are moved before the new value is out. An entry checked in
-	 * between is still timed by the old value from now, which only
-	 * keeps it longer; the other way round, the new value would be
-	 * read against the old start and could drop it at once.
-	 */
-	if (val) {
-		u64 now = get_jiffies_64();
-		struct arp_gw_net *agn;
-		struct net *net;
-		int i;
-
-		down_read(&net_rwsem);
-		for_each_net(net) {
-			agn = net_generic(net, arp_gw_net_id);
-			spin_lock_bh(&agn->attacker_lock);
-			for (i = 0; i < ARP_ATTACKER_SLOTS; i++)
-				if (agn->attackers[i].addr_len)
-					agn->attackers[i].timed_from = now;
-			spin_unlock_bh(&agn->attacker_lock);
-		}
-		up_read(&net_rwsem);
-	}
+	mutex_lock(&arp_cfg_mutex);
 	WRITE_ONCE(attacker_timeout, val);
+	down_read(&net_rwsem);
+	for_each_net(net)
+		arp_gw_net_set_timeout(net, val);
+	up_read(&net_rwsem);
+	mutex_unlock(&arp_cfg_mutex);
 
 	pr_info(ARP_PROJECT "%s: %u seconds\n", __func__, val);
 
@@ -4814,7 +4920,9 @@ static ssize_t clear_attacker_hwaddr_store(struct kobject *kobj,
 	if (!val)
 		return -EINVAL;
 
-	arp_clear_attackers();
+	mutex_lock(&arp_cfg_mutex);
+	arp_gw_for_each_net(arp_gw_net_clear_attackers);
+	mutex_unlock(&arp_cfg_mutex);
 
 	pr_info(ARP_PROJECT "%s: Blocked hardware addresses are cleared.\n",
 		__func__);
@@ -4823,6 +4931,198 @@ static ssize_t clear_attacker_hwaddr_store(struct kobject *kobj,
 }
 static struct kobj_attribute clear_attacker_hwaddr_attr =
 	__ATTR_WO(clear_attacker_hwaddr);
+
+#ifdef CONFIG_SYSCTL
+/*
+ * net.ipv4.arp_project.*: the same settings as /sys/kernel/arp_project,
+ * but for the namespace they are written in only, so a container can
+ * turn arp_project off, clear its own protected addresses or unblock
+ * its own block list without reaching any other namespace. The table is
+ * copied for each namespace, with data pointing at that namespace's
+ * struct arp_gw_cfg and extra1 at its struct arp_gw_net.
+ */
+static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
+			      void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct arp_gw_net *agn = table->extra1;
+	int *field = table->data;
+	int val = READ_ONCE(*field);
+	struct ctl_table tmp = {
+		.data	= &val,
+		.maxlen	= sizeof(val),
+		.extra1	= SYSCTL_ZERO,
+		.extra2	= SYSCTL_ONE,
+	};
+	int rc;
+
+	rc = proc_dointvec_minmax(&tmp, dir, buffer, lenp, ppos);
+	if (rc || !SYSCTL_USER_TO_KERN(dir))
+		return rc;
+
+	mutex_lock(&arp_cfg_mutex);
+	if (READ_ONCE(*field) != val) {
+		WRITE_ONCE(*field, val);
+		pr_info(ARP_PROJECT "%s: %s in namespace %u\n", table->procname,
+			val ? "Enabled" : "Disabled", agn->net->ns.inum);
+		if (field == &agn->cfg.enable)
+			arp_gw_enable_changed(agn->net, val);
+		else if (field == &agn->cfg.allow_multi)
+			arp_gw_allow_multi_changed(agn->net, val);
+	}
+	mutex_unlock(&arp_cfg_mutex);
+
+	return 0;
+}
+
+static unsigned int arp_gw_timeout_max = ATTACKER_TIMEOUT_MAX;
+
+static int arp_gw_sysctl_timeout(const struct ctl_table *table, int dir,
+				 void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct arp_gw_net *agn = table->extra1;
+	unsigned int val = READ_ONCE(agn->cfg.attacker_timeout);
+	struct ctl_table tmp = {
+		.data	= &val,
+		.maxlen	= sizeof(val),
+		.extra2	= &arp_gw_timeout_max,
+	};
+	int rc;
+
+	rc = proc_douintvec_minmax(&tmp, dir, buffer, lenp, ppos);
+	if (rc || !SYSCTL_USER_TO_KERN(dir))
+		return rc;
+
+	mutex_lock(&arp_cfg_mutex);
+	arp_gw_net_set_timeout(agn->net, val);
+	mutex_unlock(&arp_cfg_mutex);
+	pr_info(ARP_PROJECT "attacker_timeout: %u seconds in namespace %u\n",
+		val, agn->net->ns.inum);
+
+	return 0;
+}
+
+/* clear_gw_hwaddr and clear_attacker_hwaddr, which only take 1. */
+static int arp_gw_sysctl_clear(const struct ctl_table *table, int dir,
+			       void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct arp_gw_net *agn = table->extra1;
+	bool gw = !strcmp(table->procname, "clear_gw_hwaddr");
+	int val = 0;
+	struct ctl_table tmp = {
+		.data	= &val,
+		.maxlen	= sizeof(val),
+		.extra1	= SYSCTL_ONE,
+		.extra2	= SYSCTL_ONE,
+	};
+	int rc;
+
+	if (!SYSCTL_USER_TO_KERN(dir))
+		return -EPERM;
+
+	rc = proc_dointvec_minmax(&tmp, dir, buffer, lenp, ppos);
+	if (rc)
+		return rc;
+
+	mutex_lock(&arp_cfg_mutex);
+	if (gw)
+		arp_gw_net_forget(agn->net);
+	else
+		arp_gw_net_clear_attackers(agn->net);
+	mutex_unlock(&arp_cfg_mutex);
+	pr_info(ARP_PROJECT "%s: %s are cleared in namespace %u\n",
+		table->procname,
+		gw ? "Protected gateway addresses" : "Blocked hardware addresses",
+		agn->net->ns.inum);
+
+	return 0;
+}
+
+#define ARP_GW_SYSCTL_FLAG(name, field) {				\
+	.procname	= name,						\
+	.data		= (void *)offsetof(struct arp_gw_cfg, field),	\
+	.maxlen		= sizeof(int),					\
+	.mode		= 0644,						\
+	.proc_handler	= arp_gw_sysctl_flag,				\
+}
+
+static const struct ctl_table arp_gw_sysctl_table[] = {
+	ARP_GW_SYSCTL_FLAG("arp_project_enable", enable),
+	ARP_GW_SYSCTL_FLAG("print_arp_info", print_info),
+	ARP_GW_SYSCTL_FLAG("ignore_gw_update_by_request", ignore_by_request),
+	ARP_GW_SYSCTL_FLAG("ignore_gw_update_by_reply", ignore_by_reply),
+	ARP_GW_SYSCTL_FLAG("ignore_proxy_arp", ignore_proxy),
+	ARP_GW_SYSCTL_FLAG("ignore_gw_redirect", ignore_redirect),
+	ARP_GW_SYSCTL_FLAG("allow_gw_hwaddr_change", allow_change),
+	ARP_GW_SYSCTL_FLAG("allow_multi_gw_hwaddr", allow_multi),
+	{
+		.procname	= "attacker_timeout",
+		.maxlen		= sizeof(unsigned int),
+		.mode		= 0644,
+		.proc_handler	= arp_gw_sysctl_timeout,
+	},
+	{
+		.procname	= "clear_gw_hwaddr",
+		.maxlen		= sizeof(int),
+		.mode		= 0200,
+		.proc_handler	= arp_gw_sysctl_clear,
+	},
+	{
+		.procname	= "clear_attacker_hwaddr",
+		.maxlen		= sizeof(int),
+		.mode		= 0200,
+		.proc_handler	= arp_gw_sysctl_clear,
+	},
+};
+
+static int arp_gw_sysctl_init(struct net *net, struct arp_gw_net *agn)
+{
+	struct ctl_table *tbl;
+	int i;
+
+	tbl = kmemdup(arp_gw_sysctl_table, sizeof(arp_gw_sysctl_table),
+		      GFP_KERNEL);
+	if (!tbl)
+		return -ENOMEM;
+
+	for (i = 0; i < ARRAY_SIZE(arp_gw_sysctl_table); i++) {
+		if (tbl[i].proc_handler == arp_gw_sysctl_flag)
+			tbl[i].data = (void *)&agn->cfg +
+				      (uintptr_t)tbl[i].data;
+		tbl[i].extra1 = agn;
+	}
+
+	agn->sysctl_hdr = register_net_sysctl_sz(net, "net/ipv4/arp_project",
+						 tbl,
+						 ARRAY_SIZE(arp_gw_sysctl_table));
+	if (!agn->sysctl_hdr) {
+		kfree(tbl);
+		return -ENOMEM;
+	}
+
+	return 0;
+}
+
+static void arp_gw_sysctl_exit(struct arp_gw_net *agn)
+{
+	const struct ctl_table *tbl;
+
+	if (!agn->sysctl_hdr)
+		return;
+
+	tbl = agn->sysctl_hdr->ctl_table_arg;
+	unregister_net_sysctl_table(agn->sysctl_hdr);
+	kfree(tbl);
+}
+#else
+static int arp_gw_sysctl_init(struct net *net, struct arp_gw_net *agn)
+{
+	return 0;
+}
+
+static void arp_gw_sysctl_exit(struct arp_gw_net *agn)
+{
+}
+#endif
 
 static struct attribute *arp_project_attrs[] = {
 	&how_to_use_attr.attr,
