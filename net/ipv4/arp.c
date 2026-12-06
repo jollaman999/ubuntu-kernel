@@ -982,9 +982,10 @@ struct arp_gw_rec {
 
 	/*
 	 * When this host last asked the whole link who the gateway is, and
-	 * when and whom it last asked alone. Written by arp_solicit()
-	 * without the lock, read under it; a torn read only costs one
-	 * answer being taken as unasked.
+	 * when and whom it last asked alone. asked_at is written by
+	 * arp_solicit() without the lock; a torn read only costs one answer
+	 * being taken as unasked. The pair asked_one_* is written under the
+	 * lock, so the time never goes with half of another address.
 	 */
 	unsigned long	asked_at;
 	unsigned long	asked_one_at;
@@ -1147,8 +1148,10 @@ static void arp_gw_asked(struct net_device *dev, __be32 target,
 	if (rec && !dst_hw) {
 		WRITE_ONCE(rec->asked_at, arp_stamp());
 	} else if (rec) {
+		spin_lock_bh(&rec->lock);
 		memcpy(rec->asked_one_hwaddr, dst_hw, dev->addr_len);
 		WRITE_ONCE(rec->asked_one_at, arp_stamp());
+		spin_unlock_bh(&rec->lock);
 	}
 	rcu_read_unlock();
 }
@@ -2174,11 +2177,9 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	 */
 	n = ipv4_neigh_lookup(dev, &gw);
 	if (n) {
-		if ((READ_ONCE(n->nud_state) & NUD_VALID) &&
-		    memchr_inv(n->ha, 0, dev->addr_len)) {
-			neigh_ha_snapshot(cached, n, dev);
-			have_cached = true;
-		}
+		neigh_ha_snapshot(cached, n, dev);
+		have_cached = (READ_ONCE(n->nud_state) & NUD_VALID) &&
+			      memchr_inv(cached, 0, dev->addr_len);
 		neigh_release(n);
 	}
 
@@ -2627,6 +2628,7 @@ out:
 static void arp_gw_report_request(struct net_device *dev, __be32 gw,
 				  __be32 sip, unsigned char *sha, bool trusted)
 {
+	unsigned char ha[MAX_ADDR_LEN];
 	struct neighbour *n;
 
 	if (sip == gw)
@@ -2636,9 +2638,10 @@ static void arp_gw_report_request(struct net_device *dev, __be32 gw,
 	if (!n)
 		return;
 
+	neigh_ha_snapshot(ha, n, dev);
 	if ((READ_ONCE(n->nud_state) & NUD_VALID) &&
-	    memchr_inv(n->ha, 0, dev->addr_len) &&
-	    !memcmp(n->ha, sha, dev->addr_len))
+	    memchr_inv(ha, 0, dev->addr_len) &&
+	    !memcmp(ha, sha, dev->addr_len))
 		pr_warn_ratelimited(ARP_PROJECT
 			"%s: %*phC asked for the gateway it is cached as%s"
 			ARP_GW_WHERE "\n",
