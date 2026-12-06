@@ -352,6 +352,11 @@ The two clear files do different things. ``clear_attacker_hwaddr``
 withdraws "this one is an attacker". ``clear_gw_hwaddr`` withdraws "the
 gateway is this address", which is what a real router swap needs, and
 what a machine that booted while an attack was already running needs.
+It also fails the gateways' ARP entries, permanent and noarp ones
+aside. Otherwise the next packet from a gateway's address would protect
+whatever its entry still held, the old router after a swap, and the new
+one would be refused all over again. The next packet to the gateway
+asks for it instead, and the answer is learnt as at first.
 
 The three read files list every network namespace, so they are for
 root. They hold one page: when a list does not fit, the lines that do
