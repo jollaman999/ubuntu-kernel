@@ -485,6 +485,21 @@ Ignoring proxy ARP...                                                       prox
                                                                             참조
 ==========================================================================  =====================
 
+tracepoint
+----------
+
+판정은 모두 tracepoint 로도 나온다. 로그와 달리 수를 제한하지 않는다.
+``arp_project:arp_gw_verdict`` 에는 네임스페이스 cookie, 장치, 게이트웨이,
+하드웨어 주소, 판정이 담긴다. 판정은 ``ARP_GW_*`` 이름에서 접두어를 뺀
+것이고(통과시킨 패킷은 ``NOTHING``, 그 밖에 ``PROBING``, ``ATTACKER``,
+``COGATEWAY``, ``EVICTED`` 등), 차단된 주소에서 온 패킷은 ``BLOCKED``,
+arp_project 가 게이트웨이의 ARP 항목을 실패시키면 ``ENTRY_DROPPED`` 다.
+``arp_project:arp_gw_redirect`` 는 ``ignore_gw_redirect`` 가 거부한
+redirect 다::
+
+  echo 1 > /sys/kernel/tracing/events/arp_project/enable
+  cat /sys/kernel/tracing/trace_pipe
+
 한계
 ====
 

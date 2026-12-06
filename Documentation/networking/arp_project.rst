@@ -515,6 +515,22 @@ Ignoring proxy ARP...                                                       a pr
                                                                             ignore_proxy_arp
 ==========================================================================  =====================
 
+Tracepoints
+-----------
+
+Every verdict is also a tracepoint, without the rate limit of the log
+lines. ``arp_project:arp_gw_verdict`` carries the namespace cookie, the
+device, the gateway, the hardware address and the verdict: one of the
+``ARP_GW_*`` names without the prefix (``NOTHING`` for a packet passed
+on, ``PROBING``, ``ATTACKER``, ``COGATEWAY``, ``EVICTED`` and so on),
+``BLOCKED`` for a packet from a blocked address, or ``ENTRY_DROPPED``
+when arp_project failed a gateway's ARP entry.
+``arp_project:arp_gw_redirect`` is a redirect refused by
+``ignore_gw_redirect``::
+
+  echo 1 > /sys/kernel/tracing/events/arp_project/enable
+  cat /sys/kernel/tracing/trace_pipe
+
 Limits
 ======
 
