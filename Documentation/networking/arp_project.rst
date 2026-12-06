@@ -637,7 +637,13 @@ the nexthop notifier does the same for nexthop objects, and a work item
 then walks the routes under RTNL ``ARP_GW_SYNC_DELAY`` later and brings
 every device's records in line. Changes that come in the meantime join
 that walk, so filling a table with many routes costs a few walks rather
-than one per route. Records are only made there, so the receive path
+than one per route. The walk goes through the routes once, and a
+namespace's walks are at least ``ARP_GW_SYNC_GAP`` apart: RTNL is shared
+by every namespace, and a namespace with a great many routes changing
+one of them over and over would otherwise keep it from everybody else.
+A change after a quiet spell is still followed ``ARP_GW_SYNC_DELAY``
+later; under a stream of changes a new gateway can go unprotected for up
+to ``ARP_GW_SYNC_GAP``. Records are only made there, so the receive path
 allocates nothing and nothing arriving on the wire can make the list
 grow. While ``arp_project_enable`` is 0 the routes are not followed at
 all and the lists show what they held when it went off; turning it on
@@ -722,4 +728,6 @@ ARP_GW_UNROUTED_MAX           8  records kept after the route went
 ARP_GW_ALT_MACS               8  further ports per gateway
 ARP_GW_SYNC_DELAY         100ms  how long route changes gather
                                  before one sync
+ARP_GW_SYNC_GAP              1s  least time between two syncs of
+                                 a namespace
 ======================  =======  ==================================
