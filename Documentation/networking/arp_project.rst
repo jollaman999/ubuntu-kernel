@@ -239,13 +239,15 @@ sysfs
 
 ``/sys/kernel/arp_project/``
 
-These are one setting for the whole machine, not per interface and not
-per network namespace. The protected addresses are remembered for each
-gateway of each device. Each network namespace has a block list of its
-own, sixteen slots shared by its devices; each entry belongs to the
-device it was caught on and blocks the address only there.
-``attacker_timeout`` and ``clear_attacker_hwaddr`` act on the lists of
-every namespace at once.
+Every network namespace has its own copy of the settings, see
+`Per namespace`_. A file written here sets the copy of every namespace,
+one that changed its own since included, and is what a namespace made
+later starts out with; reading it shows that value. The protected
+addresses are remembered for each gateway of each device. Each network
+namespace has a block list of its own, sixteen slots shared by its
+devices; each entry belongs to the device it was caught on and blocks
+the address only there. ``attacker_timeout``, ``clear_gw_hwaddr`` and
+``clear_attacker_hwaddr`` written here act on every namespace at once.
 
 Switches
 --------
@@ -277,7 +279,8 @@ attacker_timeout                    0  seconds a block lasts, 0 means until
 ``attacker_timeout`` takes at most 86400 (``ATTACKER_TIMEOUT_MAX``, a
 day); a larger value is refused with ``EINVAL`` and the old one stays.
 Writing a value other than 0 starts the count again for every address
-already blocked, in every namespace.
+already blocked in the namespaces it reaches: all of them through sysfs,
+one through its sysctl.
 
 ``print_arp_info`` prints each packet on one line, so packets printed
 on two CPUs at once cannot interleave. It has a rate limit of its own,
@@ -306,7 +309,7 @@ and so is the real second port of an HA pair or a bonded link: its
 answers never reach the ARP table, and a gateway that fails over to it
 is cut off. Keep 1 where the gateway may answer from more than one
 address, and set 0 where it is known to answer from one. Turning it to 0
-drops every accepted further port in every namespace, so each is judged
+drops every accepted further port in the namespaces it reaches, so each is judged
 under the stricter rule on its next claim. A gateway taken in place of
 the protected one, replaced or changed while its route was away, starts
 with no further ports either: those were the old gateway's.
@@ -375,6 +378,20 @@ are followed by one that says so and names the file to read in
 Per namespace
 -------------
 
+``net.ipv4.arp_project.*`` holds the namespace's own copy of the
+settings, under the same names as the files of the same kind above:
+``arp_project_enable``, ``print_arp_info``,
+``ignore_gw_update_by_request``, ``ignore_gw_update_by_reply``,
+``ignore_proxy_arp``, ``ignore_gw_redirect``,
+``allow_gw_hwaddr_change``, ``allow_multi_gw_hwaddr`` and
+``attacker_timeout``, and the write-only ``clear_gw_hwaddr`` and
+``clear_attacker_hwaddr``. Written there, a setting and a clear only
+reach that namespace, so a container's root can turn arp_project off,
+forget its own protected addresses or unblock its own block list
+without touching any other namespace. Values out of range are refused
+the same way as in sysfs. ``sysctl`` in the initial namespace sets only
+the initial namespace; the sysfs files are the way to set every one.
+
 ``/proc/net/arp_project/`` is the view from inside a network namespace,
 a container's included. Like ``/proc/net/arp``, each namespace has its
 own files and sees only its own gateways and blocks. The files are
@@ -416,6 +433,10 @@ Using it
 
   # let a wrongly blocked host back in
   echo 1 > /sys/kernel/arp_project/clear_attacker_hwaddr
+
+  # the same for one namespace only, its other settings likewise
+  ip netns exec NAME sysctl -w net.ipv4.arp_project.clear_gw_hwaddr=1
+  ip netns exec NAME sysctl -w net.ipv4.arp_project.arp_project_enable=0
 
 Log lines
 ---------
@@ -661,7 +682,7 @@ to ``ARP_GW_SYNC_GAP``. Records are only made there, so the receive path
 allocates nothing and nothing arriving on the wire can make the list
 grow. While ``arp_project_enable`` is 0 the routes are not followed at
 all and the lists show what they held when it went off; turning it on
-again syncs every namespace.
+again syncs each namespace it was turned on in.
 
 A gateway whose last route goes away keeps its record, but it is no
 longer consulted and no longer listed. Routes come and go with the

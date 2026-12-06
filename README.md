@@ -30,7 +30,9 @@ The knobs live in `/sys/kernel/arp_project/`. `cat how_to_use` prints the
 manual; `how_to_use_ko` is the Korean one. The lists there cover every
 network namespace and are for root; inside a namespace or a container,
 `/proc/net/arp_project/` shows that namespace's own protected gateways,
-further ports and blocked addresses.
+further ports and blocked addresses. A setting written in sysfs goes to
+every namespace; `sysctl net.ipv4.arp_project.*` changes, or clears, one
+namespace only.
 
 A gateway that does not answer from a single hardware address (an HA pair, a
 bonded link) is handled by `allow_multi_gw_hwaddr`. At the default `1`, a
