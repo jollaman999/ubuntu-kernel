@@ -1237,6 +1237,19 @@ static unsigned long arp_gw_learn_window(const struct net_device *dev)
 }
 
 /*
+ * Whether sha can be a station's address at all. A zero, broadcast or
+ * multicast sender address is never one: an answer from it can only be
+ * forged, and taken as the gateway it would send the gateway's traffic
+ * to everyone on the link.
+ */
+static bool arp_gw_station_addr(const struct net_device *dev,
+				const unsigned char *sha)
+{
+	return memchr_inv(sha, 0, dev->addr_len) &&
+	       (dev->type != ARPHRD_ETHER || !is_multicast_ether_addr(sha));
+}
+
+/*
  * A gateway can legitimately answer from more than one hardware address:
  * an HA pair sharing the address, a bonded link. With this set, a second
  * address that proves itself live the same way the protected one does is
@@ -2254,9 +2267,7 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 		} else if (trusted && is_reply && learn_for_us &&
 			   __arp_gw_asked_within(rec, sha, dev->addr_len,
 						 learn_window) &&
-			   memchr_inv(sha, 0, dev->addr_len) &&
-			   (dev->type != ARPHRD_ETHER ||
-			    !is_multicast_ether_addr(sha))) {
+			   arp_gw_station_addr(dev, sha)) {
 			memcpy(rec->protected_hwaddr, sha, dev->addr_len);
 			rec->protected = true;
 		} else {
@@ -2333,6 +2344,15 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 
 	/* Somebody else is claiming the gateway's address. */
 	verdict = ARP_GW_DENY;
+
+	/*
+	 * Not from an address a station can have: no probe goes out to it,
+	 * so it can neither replace the gateway nor become one of its ports.
+	 */
+	if (!arp_gw_station_addr(dev, sha)) {
+		spin_unlock_bh(&rec->lock);
+		return ARP_GW_DENY;
+	}
 
 	/*
 	 * A claimant an earlier verification refused. Nothing it can send
