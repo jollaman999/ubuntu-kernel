@@ -1371,6 +1371,11 @@ static void neigh_update_process_arp_queue(struct neighbour *neigh)
 				a router.
 	NEIGH_UPDATE_F_EXT_VALIDATED means that the entry will not be removed
 				or invalidated.
+	NEIGH_UPDATE_F_IF_LLADDR (arp_project) only invalidates an entry that
+				is valid and holds lladdr, compared under
+				the entry's lock; new must not be valid.
+				Otherwise nothing changes and -EAGAIN is
+				returned.
 
    Caller MUST hold reference count on the entry.
  */
@@ -1401,6 +1406,21 @@ static int __neigh_update(struct neighbour *neigh, const u8 *lladdr,
 	if (!(flags & NEIGH_UPDATE_F_ADMIN) &&
 	    (old & (NUD_NOARP | NUD_PERMANENT)))
 		goto out;
+
+	/*
+	 * arp_project: drop the entry only if it still holds what the
+	 * caller judged, which a lookup outside the lock cannot promise.
+	 */
+	if (flags & NEIGH_UPDATE_F_IF_LLADDR) {
+		if (WARN_ON_ONCE(!lladdr || (new & NUD_VALID)) ||
+		    !(old & NUD_VALID) ||
+		    memcmp(lladdr, neigh->ha, dev->addr_len)) {
+			err = -EAGAIN;
+			new = old;
+			goto out;
+		}
+		lladdr = NULL;
+	}
 
 	neigh_update_flags(neigh, flags, &notify, &gc_update, &managed_update);
 	if (flags & (NEIGH_UPDATE_F_USE | NEIGH_UPDATE_F_MANAGED)) {

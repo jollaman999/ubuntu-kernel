@@ -270,6 +270,7 @@ static inline void *neighbour_priv(const struct neighbour *n)
 #define NEIGH_UPDATE_F_ISROUTER			BIT(6)
 #define NEIGH_UPDATE_F_ADMIN			BIT(7)
 #define NEIGH_UPDATE_F_EXT_VALIDATED		BIT(8)
+#define NEIGH_UPDATE_F_IF_LLADDR		BIT(9)	/* arp_project */
 
 /* In-kernel representation for NDA_FLAGS_EXT flags: */
 #define NTF_OLD_MASK		0xff
