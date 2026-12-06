@@ -339,7 +339,9 @@ File                      Mode  Contents
 protected_gw_hwaddr       0400  ifindex, gateway address, the
                                 protected hardware address and the
                                 namespace inode, one line per
-                                gateway a route goes through
+                                gateway a route goes through once
+                                its address is learnt; one not
+                                resolved yet is left out
 alt_gw_hwaddr             0400  the further ports accepted for each
                                 gateway, one line per port in the
                                 same shape, up to eight per gateway
@@ -383,6 +385,7 @@ File               Contents
 =================  ===================================================
 protected_gw       device, gateway address and protected hardware
                    address, one line per gateway a route goes through
+                   once its address is learnt
 alt_gw             the further ports accepted, one line per port in
                    the same shape
 detected_attacker  device and hardware address of every blocked host
@@ -602,6 +605,17 @@ and ARP has no way to tell it from a real answer.
 verdict. With ``allow_gw_hwaddr_change`` clear the replacement is still
 refused and only logged, except on the first verdict after the
 gateway's route came back.
+
+**The old address can be impersonated in a later verdict.** Whether a
+claimant replaces the gateway, joins it as a further port or is blocked
+turns on whether the protected address answers its probe, and that
+answer is only a reply from the protected address, link source included,
+landing within ``ARP_PROBE_WINDOW``. Anyone on the link can send one.
+After a real router swap, forged answers from the old router turn the
+verdict on the new router: at the default ``allow_multi_gw_hwaddr`` it
+is taken as a further port, at 0 it is blocked, and either way the old
+address stays protected. Nothing at the ARP layer tells those answers
+from the old router's own; ``clear_gw_hwaddr`` is the way out.
 
 **With ignore_gw_update_by_request or ignore_gw_update_by_reply at 0**
 the refusals of that kind of packet are log lines only, and the ARP
