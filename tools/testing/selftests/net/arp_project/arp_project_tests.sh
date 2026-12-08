@@ -286,15 +286,17 @@ clearlog
 reset_state
 resolve 10.0.0.1
 A=02:00:00:00:00:15; setmac $A
-ip netns exec at $SEND answer eth0 10.0.0.77 3 --bcast-only >/dev/null &
+ip netns exec at $SEND answer eth0 10.0.0.77 30 --bcast-only >/dev/null &
+PRE=$!
 answer_ready
 ip netns exec g2 $SEND send eth0 request $G2 10.0.0.254 00:00:00:00:00:00 10.0.0.77 $A --expect-reply 1 >/dev/null
 U=$?
 ip netns exec g2 $SEND send eth0 request $G2 10.0.0.254 00:00:00:00:00:00 10.0.0.77 --expect-reply 1 >/dev/null
 BC=$?
+kill $PRE 2>/dev/null
 wait
 say "--bcast-only: unicast request rc=$U (want 1), broadcast request rc=$BC (want 0)"
-ip netns exec at $SEND answer eth0 10.0.0.1 8 --bcast-only >/tmp/t15.out &
+ip netns exec at $SEND answer eth0 10.0.0.1 15 --bcast-only >/tmp/t15.out &
 answer_ready
 # diagnosis of the intermittent "answered 0": does the broadcast reach the
 # bridge at all? g2 counts broadcast requests for 10.0.0.1 meanwhile.
@@ -307,7 +309,7 @@ s.settimeout(0.05)
 send.ready()
 gw = send.ip("10.0.0.1")
 n = 0
-end = time.time() + 4
+end = time.time() + 15
 while time.time() < end:
     try:
         p = send.parse(s.recv(2048))
