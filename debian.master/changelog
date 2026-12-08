@@ -1,3 +1,13 @@
+linux (7.4.0-7.7) stonking; urgency=medium
+
+  * Ubuntu SAUCE from stonking master-next (Ubuntu-7.3.0-23.23) that
+    applies to 7.4 and was not in linux-unstable 7.4.0-1.1: ntfs3
+    double ni_unlock() in ntfs_readdir(), MokListRT certs in the machine
+    keyring, i915 DP-alt TC port long HPD pulse, e1000e K1 quirk for
+    Dell Pro 5 Micro P5M1260 and the bcm2712 D0 vtimer quirk
+
+ -- jollaman999 <admin@jollaman999.com>  Wed, 09 Dec 2026 02:01:27 +0900
+
 linux (7.4.0-6.6) stonking; urgency=medium
 
   * Upstream v7.4-rc6, merged in as a merge commit over v7.4-rc5, with
