@@ -1,3 +1,10 @@
+linux (7.4.0-6.6) stonking; urgency=medium
+
+  * Upstream v7.4-rc6, merged in as a merge commit over v7.4-rc5, with
+    the arp_project changes picked on top again
+
+ -- jollaman999 <admin@jollaman999.com>  Tue, 08 Dec 2026 22:58:03 +0900
+
 linux (7.4.0-5.5) stonking; urgency=medium
 
   * arp_project 4.2: settings per network namespace with
