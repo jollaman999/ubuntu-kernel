@@ -1,3 +1,12 @@
+linux (7.4.0-9.9) stonking; urgency=medium
+
+  * Ubuntu SAUCE from stonking master-next (Ubuntu-7.3.0-24.24): drop
+    the RTL8116af SerDes quirk in r8169, now that the upstream RTL8116af
+    support is in. The rest of master-next is the v7.3.8 stable update,
+    whose upstream fixes 7.4 already has, and 7.3 packaging
+
+ -- jollaman999 <admin@jollaman999.com>  Fri, 11 Dec 2026 17:53:54 +0900
+
 linux (7.4.0-8.8) stonking; urgency=medium
 
   * Ubuntu SAUCE from stonking master-next: preemption points in the
