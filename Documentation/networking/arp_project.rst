@@ -736,7 +736,10 @@ gateway past that is logged and left unprotected, and it neither keeps
 another device's new gateway out of the walk nor has the walk run again
 while the routes stay as they are. While ``arp_project_enable`` is 0 the routes are not followed at
 all and the lists show what they held when it went off; turning it on
-again syncs each namespace it was turned on in.
+again syncs each namespace it was turned on in, at once or
+``ARP_GW_SYNC_GAP`` after that namespace's last walk, so turning it off
+and on over and over walks no more often than a stream of route changes
+does.
 
 A gateway whose last route goes away keeps its record, but it is no
 longer consulted and no longer listed. Routes come and go with the
