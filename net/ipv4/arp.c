@@ -1849,16 +1849,12 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 
 		rec->seen = true;
 		if (!rec->routed) {
-			bool recheck;
-
 			spin_lock_bh(&rec->lock);
-			recheck = rec->protected;
 			if (rec->protected)
 				rec->rejoined = true;
 			spin_unlock_bh(&rec->lock);
 			WRITE_ONCE(rec->routed, true);
-			if (recheck)
-				arp_gw_recheck_entry(dev, rec);
+			arp_gw_recheck_entry(dev, rec);
 		}
 		return;
 	}
@@ -2033,8 +2029,11 @@ static void arp_gw_mark_nexthops(struct net *net, void *arg)
 
 /*
  * Fail the gateway's ARP entry n if it holds neither the protected
- * address nor an accepted further port. A permanent or noarp entry is the
- * administrator's and is left alone. The update compares again under the
+ * address nor an accepted further port, and always when nothing is
+ * protected yet: that entry was written while nothing judged the
+ * gateway's packets, and refreshing it would only ask the address it
+ * holds, whose answer would then be learnt as the gateway's. A permanent
+ * or noarp entry is the administrator's and is left alone. The update compares again under the
  * entry's lock, so an entry that moved on to the protected address in
  * the meantime stays. Returns whether the entry was failed, with what it
  * held in ha.
@@ -2052,9 +2051,10 @@ static bool arp_gw_settle_entry(struct net_device *dev,
 		return false;
 
 	spin_lock_bh(&rec->lock);
-	keep = !rec->protected || rec->addr_len != dev->addr_len ||
-	       !memcmp(rec->protected_hwaddr, ha, dev->addr_len) ||
-	       __arp_gw_alt_match(rec, ha, dev->addr_len);
+	keep = rec->protected &&
+	       (rec->addr_len != dev->addr_len ||
+		!memcmp(rec->protected_hwaddr, ha, dev->addr_len) ||
+		__arp_gw_alt_match(rec, ha, dev->addr_len));
 	spin_unlock_bh(&rec->lock);
 
 	if (keep || neigh_update(n, ha, NUD_FAILED,
