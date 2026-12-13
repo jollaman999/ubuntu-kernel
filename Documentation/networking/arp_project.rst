@@ -97,6 +97,9 @@ and ``ignore_gw_update_by_reply`` are set, see `Switches`_::
      ARP_PROBE_WINDOW or the device's
      retrans_time, whichever is longer,
      from a unicast address                   -> protect its sender
+     the same, but its link source is not its
+     sender, or its target hardware address
+     is not this host's                       -> refuse it, logged
      anything else                            -> refuse it quietly
 
   sender hardware address == protected?
@@ -154,6 +157,14 @@ without a log line, since the gateway itself may well ask for this host
 before this host asks for it; it is answered, and the table learns the
 gateway when this host asks. A unicast address here is one a station
 can have: not all zeros and, on Ethernet, not multicast.
+
+An answer to this host's own request that is refused only for its
+framing, because its link source is not its sender address or its
+target hardware address is not this host's, is logged as ``X answered
+for the gateway but ..., not learnt``. Such a gateway, or a proxy
+answering for it, is refused the same way on every retry and is never
+learnt, and with ``ignore_gw_update_by_reply`` set this host cannot
+reach it at all.
 
 Of what the ARP table holds only a permanent or noarp entry is taken.
 Anything else may have been put there by whoever sent the gateway's

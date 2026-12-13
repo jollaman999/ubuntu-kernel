@@ -2388,7 +2388,7 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 					struct arp_gw_rec *rec,
 					unsigned char *sha, bool trusted,
 					bool is_reply, bool answered, bool for_us,
-					bool learn_for_us,
+					bool to_local, bool learn_for_us,
 					unsigned char *probe_protected,
 					unsigned char *probe_claimant,
 					unsigned char *blocked)
@@ -2449,6 +2449,8 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	 * gateway when this host asks for it.
 	 */
 	if (!rec->protected) {
+		const char *why = NULL;
+
 		if (have_cached) {
 			memcpy(rec->protected_hwaddr, cached, dev->addr_len);
 			rec->protected = true;
@@ -2459,7 +2461,29 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 			memcpy(rec->protected_hwaddr, sha, dev->addr_len);
 			rec->protected = true;
 		} else {
+			/*
+			 * An answer to this host's question that is refused
+			 * for its framing alone is refused again on every
+			 * retry, so the gateway is never learnt. With
+			 * ignore_gw_update_by_reply set the host then cannot
+			 * reach it at all, and the refusal is silent above.
+			 */
+			if (is_reply && to_local &&
+			    __arp_gw_asked_within(rec, sha, dev->addr_len,
+						  learn_window) &&
+			    arp_gw_station_addr(dev, sha)) {
+				if (!trusted)
+					why = "its link source is not its sender address";
+				else if (!learn_for_us)
+					why = "it is not addressed to this host's hardware address";
+			}
 			spin_unlock_bh(&rec->lock);
+			if (why)
+				pr_warn_ratelimited(ARP_PROJECT
+					"%s: %*phC answered for the gateway but %s, not learnt"
+					ARP_GW_WHERE "\n",
+					__func__, dev->addr_len, sha, why,
+					dev->name, &gw);
 			return ARP_GW_UNPROTECTED;
 		}
 	}
@@ -3212,7 +3236,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	learn_for_us = tha ? for_us : to_local;
 
 	verdict = arp_gw_claim(dev, rec, sha, trusted, is_reply, answered,
-			       for_us, learn_for_us, probe_protected,
+			       for_us, to_local, learn_for_us, probe_protected,
 			       probe_claimant, blocked);
 
 	if (memchr_inv(probe_protected, 0, dev->addr_len))
@@ -3250,6 +3274,8 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		 * Nothing is protected yet, so nobody is being refused in
 		 * favour of anyone. The gateway itself sends such packets
 		 * too, asking for this host before this host asked for it.
+		 * An answer refused for its framing alone was logged by
+		 * arp_gw_claim().
 		 */
 		deny = true;
 		break;
