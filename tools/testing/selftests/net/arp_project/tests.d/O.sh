@@ -45,7 +45,7 @@ check 39 "verdict line ends with the device and the gateway" \
 check 39a "nstat shows the nine ArpGw counters" test "$N" = 9
 V=$(cat $AP/arp_project_version)
 say "T39b arp_project_version '$V'"
-check 39b "arp_project_version says 4.2" test "$V" = 4.2
+check 39b "arp_project_version says 4.3" test "$V" = 4.3
 reset_state
 resolve 10.0.0.1
 sleep 0.3

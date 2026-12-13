@@ -11,7 +11,7 @@ The Ubuntu 26.10 (stonking) kernel with **arp_project** on top.
 | upstream stable | none yet; `v7.4` is not released |
 | Package version | `7.4.0-9.9`, so `uname -r` says `7.4.0-9-generic` |
 | Older lines | the 7.3.x work is kept on the `linux-7.3` branch, ending at `7.3.0-27.27`, and the 7.2.x work on the `linux-7.2` branch, ending at `7.2.3-11.11` |
-| Added | arp_project 4.2 |
+| Added | arp_project 4.3 |
 
 ## arp_project
 
