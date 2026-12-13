@@ -230,6 +230,11 @@ claimant silent      the packet named somebody else     nobody is blocked
 ===================  =================================  =========================
 
 The protected address has to answer once, a claimant two of the three.
+A probe this host could not send, for want of memory or dropped by
+``NF_ARP_OUT``, the device's egress or its qdisc, cannot be answered. When
+the verdict would rest on the silence of the side it was for, nothing is
+judged: the claimant is neither taken nor refused, and its next answer
+to this host's broadcast opens another verification.
 
 A second station that answers the same broadcast while a verification
 is open starts it over on itself, so the probes only ever reach the
@@ -523,6 +528,10 @@ X was detected as an attacker!                                              a pa
                                                                             off the table
 X never answered for the gateway, blocking nobody                           the packet named
                                                                             somebody else
+probes for the gateway did not go out, X neither taken nor refused          a probe the verdict
+                                                                            would rest on was
+                                                                            not sent, so
+                                                                            nothing was judged
 X was a gateway port but answered unasked, dropped                          X was accepted as
                                                                             another port and
                                                                             sent a reply

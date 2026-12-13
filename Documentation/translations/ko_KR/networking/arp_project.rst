@@ -217,6 +217,10 @@ work 가 늦어지면 사칭 후 ``ARP_VERIFY_DEADLINE`` 에 그때까지 모은
 =================  =================================  ==========================
 
 보호 대상은 1회, 사칭자는 3회 중 2회 답해야 한다.
+메모리가 모자라거나 ``NF_ARP_OUT``, 장치의 egress, qdisc 가 버려서 이
+컴퓨터가 보내지 못한 프로브에는 답이 올 수 없다. 판정이 그 프로브를 받을
+쪽의 침묵에 기대게 되면 판정하지 않는다. 사칭자를 받아들이지도 거부하지도
+않고, 사칭자가 이 컴퓨터의 브로드캐스트에 다시 답하면 검증을 새로 연다.
 
 검증이 열려 있는 동안 다른 스테이션이 같은 방송 요청에 답하면 검증은 그
 스테이션으로 다시 시작한다. 그래서 프로브는 마지막에 답한 쪽에만 가고,
@@ -488,6 +492,9 @@ X was detected as an attacker!                                              차�
                                                                             않았다
 X never answered for the gateway, blocking nobody                           그 패킷이 남의
                                                                             주소를 적었다
+probes for the gateway did not go out, X neither taken nor refused          판정이 기댈
+                                                                            프로브를 못 보내
+                                                                            판정하지 않았다
 X was a gateway port but answered unasked, dropped                          다른 포트로 인정된
                                                                             X 가 묻지 않은
                                                                             reply 를 보내서
