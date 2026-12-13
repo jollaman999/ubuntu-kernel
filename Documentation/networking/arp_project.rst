@@ -731,7 +731,10 @@ A change after a quiet spell is still followed ``ARP_GW_SYNC_DELAY``
 later; under a stream of changes a new gateway can go unprotected for up
 to ``ARP_GW_SYNC_GAP``. Records are only made there, so the receive path
 allocates nothing and nothing arriving on the wire can make the list
-grow. While ``arp_project_enable`` is 0 the routes are not followed at
+grow. A device has room for ``ARP_GW_ROUTED_MAX`` routed gateways; a
+gateway past that is logged and left unprotected, and it neither keeps
+another device's new gateway out of the walk nor has the walk run again
+while the routes stay as they are. While ``arp_project_enable`` is 0 the routes are not followed at
 all and the lists show what they held when it went off; turning it on
 again syncs each namespace it was turned on in.
 
