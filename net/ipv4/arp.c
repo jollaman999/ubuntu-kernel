@@ -1909,9 +1909,10 @@ struct arp_gw_walk {
  */
 static void arp_gw_no_room(struct net_device *dev, __be32 gw)
 {
-	pr_warn_ratelimited(ARP_PROJECT
-		"%s: %s has more than %d gateways, not protecting %pI4\n",
-		__func__, dev->name, ARP_GW_ROUTED_MAX, &gw);
+	arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
+		"%s: %s has more than %d gateways, not protecting %pI4%s\n",
+		__func__, dev->name, ARP_GW_ROUTED_MAX, &gw,
+		arp_log_tag(dev_net(dev)));
 }
 
 /*
@@ -2823,11 +2824,11 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 			}
 			spin_unlock_bh(&rec->lock);
 			if (why)
-				pr_warn_ratelimited(ARP_PROJECT
+				arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 					"%s: %*phC answered for the gateway but %s, not learnt"
 					ARP_GW_WHERE "\n",
 					__func__, dev->addr_len, sha, why,
-					dev->name, &gw);
+					dev->name, &gw, arp_log_tag(dev_net(dev)));
 			return ARP_GW_UNPROTECTED;
 		}
 	}
@@ -3335,10 +3336,11 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_UNPROBED:
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: probes for the gateway did not go out, %*phC neither taken nor refused"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, claimant, dev->name, &gw);
+			__func__, dev->addr_len, claimant,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_ATTACKER:
 		if (arp_gw_is_protected(dev, claimant)) {
@@ -3383,10 +3385,11 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_CONTESTED:
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: more than one station claimed the gateway, last %*phC, protected address kept"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, claimant, dev->name, &gw);
+			__func__, dev->addr_len, claimant,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_RELEARNED:
 	case ARP_GW_MOVED:
