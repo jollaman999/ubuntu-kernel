@@ -17,7 +17,7 @@
 KSFT_SKIP=4
 HERE=$(cd "$(dirname "$0")" && pwd)
 AP=/sys/kernel/arp_project
-NAMESPACES="v g1 g2 at gm gb fx fg fa gx sv sa sw nq nn ri1 ri2 ri3 ri4"
+NAMESPACES="v g1 g2 at gm gb fx fg fa gx sv sa sw nq nn ri1 ri2 ri3 ri4 qn"
 
 if [ "$(id -u)" != 0 ]; then
 	echo "SKIP: needs root"
