@@ -51,6 +51,25 @@ static void arp_kt_times(struct kunit *test)
 					    jiffies));
 }
 
+static void arp_kt_sync_wait(struct kunit *test)
+{
+	unsigned long now = arp_stamp();
+	unsigned long wait;
+
+	/* No walk yet, or none for a while: only the least wait. */
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_wait(0, 0), 0UL);
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_wait(now - 2 * ARP_GW_SYNC_GAP,
+					       ARP_GW_SYNC_DELAY),
+			(unsigned long)ARP_GW_SYNC_DELAY);
+
+	/* A walk just now: the rest of the gap, even with no least wait. */
+	wait = arp_gw_sync_wait(now, 0);
+	KUNIT_EXPECT_GE(test, wait, (unsigned long)ARP_GW_SYNC_GAP / 2);
+	KUNIT_EXPECT_LE(test, wait, (unsigned long)ARP_GW_SYNC_GAP + 1);
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_wait(now, 3 * ARP_GW_SYNC_GAP),
+			(unsigned long)(3 * ARP_GW_SYNC_GAP));
+}
+
 static void arp_kt_not_proven(struct kunit *test)
 {
 	struct arp_gw_cfg cfg = { .allow_multi = 1 };
@@ -265,6 +284,7 @@ static void arp_kt_names(struct kunit *test)
 
 static struct kunit_case arp_project_cases[] = {
 	KUNIT_CASE(arp_kt_times),
+	KUNIT_CASE(arp_kt_sync_wait),
 	KUNIT_CASE(arp_kt_not_proven),
 	KUNIT_CASE(arp_kt_both_answer),
 	KUNIT_CASE(arp_kt_protected_silent),

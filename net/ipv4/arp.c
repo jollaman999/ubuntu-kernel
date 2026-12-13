@@ -1686,6 +1686,20 @@ static void arp_gw_proc_exit(struct net *net);
 #define ARP_GW_SYNC_GAP		HZ
 
 /*
+ * How long from now until a walk may run: the least it is to wait, or
+ * until ARP_GW_SYNC_GAP after the walk that started at synced_at when
+ * that is later.
+ */
+static unsigned long arp_gw_sync_wait(unsigned long synced_at,
+				      unsigned long least)
+{
+	if (!arp_within(synced_at, ARP_GW_SYNC_GAP))
+		return least;
+
+	return max(least, arp_after(synced_at, ARP_GW_SYNC_GAP) - jiffies);
+}
+
+/*
  * Have the records of the namespace brought in line with its routes
  * ARP_GW_SYNC_DELAY from now, or ARP_GW_SYNC_GAP after the last walk
  * when that is later. queue_delayed_work() leaves a work that is
@@ -1699,16 +1713,12 @@ static void arp_gw_proc_exit(struct net *net);
  */
 static void arp_gw_sync_later(struct arp_gw_net *agn)
 {
-	unsigned long synced_at = READ_ONCE(agn->synced_at);
-	unsigned long delay = ARP_GW_SYNC_DELAY;
-
 	if (!READ_ONCE(agn->cfg.enable))
 		return;
 
-	if (arp_within(synced_at, ARP_GW_SYNC_GAP))
-		delay = max(delay, arp_after(synced_at, ARP_GW_SYNC_GAP) -
-				   jiffies);
-	schedule_delayed_work(&agn->sync_work, delay);
+	schedule_delayed_work(&agn->sync_work,
+			      arp_gw_sync_wait(READ_ONCE(agn->synced_at),
+					       ARP_GW_SYNC_DELAY));
 }
 
 void arp_gw_routes_changed(struct net *net)
@@ -1719,11 +1729,18 @@ void arp_gw_routes_changed(struct net *net)
 /*
  * arp_project_enable has just been turned on in a namespace. Whatever
  * the routes did while it was off went unfollowed, so the namespace is
- * synced now rather than at its next route change.
+ * synced right away rather than at its next route change.
  *
  * Nothing judged the gateways' packets while it was off either, so
  * the sync also fails every gateway entry that was moved away from the
  * protected address meanwhile, see arp_gw_recheck_entry().
+ *
+ * Right away is still no sooner than ARP_GW_SYNC_GAP after the last
+ * walk, as for a route change: whoever runs the namespace could
+ * otherwise turn the setting off and on over and over and have a walk
+ * under RTNL for each time. A walk already queued is at most
+ * ARP_GW_SYNC_GAP away and does the recheck when it runs, so it is left
+ * where it is.
  *
  * Callers either walk net_namespace_list under net_rwsem, which a
  * namespace is only on between the end of its pernet init and the start
@@ -1737,7 +1754,8 @@ static void arp_gw_net_recheck(struct net *net)
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
 	set_bit(ARP_GW_NET_RECHECK, &agn->flags);
-	mod_delayed_work(system_percpu_wq, &agn->sync_work, 0);
+	schedule_delayed_work(&agn->sync_work,
+			      arp_gw_sync_wait(READ_ONCE(agn->synced_at), 0));
 }
 
 /*
