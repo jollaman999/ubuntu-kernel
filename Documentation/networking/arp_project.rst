@@ -647,9 +647,8 @@ broadcast before the gateway does is protected: a machine booted into
 an attack that answers first protects the attacker. What the table held
 from before the route existed is failed when the record is made and is
 not taken. An entry the table took while arp_project was off, or while
-the route was away, for a gateway whose address was never learnt is not
-taken either, but it stays, and its refresh asks that address alone: an
-attacker that answers it is learnt. A host that moves to another
+the route was away, for a gateway whose address was never learnt is
+failed the same way once protection or the route is back. A host that moves to another
 network runs the same race on the first verdict after the route comes
 back, see below.
 ``protected_gw_hwaddr`` shows what was taken and ``clear_gw_hwaddr`` is
