@@ -879,8 +879,9 @@ static bool arp_sha_matches_link(const struct sk_buff *skb,
  * through, kept on a list that hangs off the device's in_device.
  *
  * The protected address is the only hardware address a gateway is
- * allowed to have. It is taken the first time the ARP table holds one,
- * and nothing arriving on the wire can move it.
+ * allowed to have. It is taken from the first answer to this host's own
+ * request for the gateway, or from an entry the administrator set, and
+ * nothing arriving on the wire can move it.
  *
  * Which gateways a device has is for the routing table to say, so the
  * list follows the routes rather than the packets. The FIB calls
@@ -1482,13 +1483,17 @@ static void arp_gw_forget_dev(const struct net_device *dev)
 }
 
 /*
- * Fail the ARP entry of a gateway whose protected address was just
- * forgotten. Otherwise the next packet from the gateway's address would
- * protect whatever the entry still holds, valid but stale, which after a
- * router swap is the old router, and the new one would be the claimant
- * again. With the entry failed the next packet to the gateway asks for it
- * and the answer is learnt the usual way. Permanent and noarp entries are
- * the administrator's and stay.
+ * Fail the ARP entry of a gateway that has nothing protected, because
+ * its record was just made or its protected address just forgotten.
+ * Whatever the entry holds was written while nothing judged the
+ * gateway's packets: before the record there is no verdict at all, so
+ * a single request from the gateway's address puts its sender there, and
+ * after clear_gw_hwaddr it is, after a router swap, the old router. The
+ * host would go on sending to that address, and only ever ask it alone
+ * when the entry is refreshed, so its answer would be learnt as the
+ * gateway's. With the entry failed the next packet to the gateway asks
+ * the whole link and the answer is learnt the usual way. Permanent and
+ * noarp entries are the administrator's and stay.
  */
 static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 {
@@ -1844,6 +1849,13 @@ static void arp_gw_make(struct net_device *dev, __be32 gw)
 	rec->seen = true;
 	rec->routed = true;
 	list_add_tail_rcu(&rec->list, &gd->recs);
+
+	/*
+	 * Only now, with the record there to keep the next claim off the
+	 * table. Failed any earlier, the entry could be written again in
+	 * between.
+	 */
+	arp_gw_fail_entry(dev, gw);
 }
 
 /* Gateways of the nexthops made with "ip nexthop". Callers hold RTNL. */
@@ -2391,16 +2403,23 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	__be32 gw = rec->gw;
 
 	/*
-	 * What the ARP table holds for the gateway right now. An entry that
-	 * is not valid still carries the last address it had, and
-	 * arp_gw_drop_entry() leaves a blocked address behind in a failed
-	 * entry, so only a valid entry may count; otherwise the address just
-	 * blocked could become the protected one after clear_gw_hwaddr.
+	 * What the ARP table holds for the gateway right now, when the
+	 * administrator put it there: a permanent or noarp entry. Any other
+	 * entry may have been written by whoever sent the gateway's address
+	 * before there was a record to judge the packet, the moment between
+	 * a route being added and the sync making its record, or by a packet
+	 * judged against a record that clear_gw_hwaddr was just emptying.
+	 * The record's making and clear_gw_hwaddr fail such an entry, see
+	 * arp_gw_fail_entry(), but a packet already past its verdict can
+	 * still land in the table after that, so the entry is never taken
+	 * on trust. A failed entry carries the last address it had too, and
+	 * arp_gw_drop_entry() leaves a blocked address behind in one.
 	 */
 	n = ipv4_neigh_lookup(dev, &gw);
 	if (n) {
 		neigh_ha_snapshot(cached, n, dev);
-		have_cached = (READ_ONCE(n->nud_state) & NUD_VALID) &&
+		have_cached = (READ_ONCE(n->nud_state) &
+			       (NUD_PERMANENT | NUD_NOARP)) &&
 			      memchr_inv(cached, 0, dev->addr_len);
 		neigh_release(n);
 	}
@@ -2410,25 +2429,24 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 	__arp_gw_bind(rec, dev->addr_len);
 
 	/*
-	 * The first address the gateway is known by is the protected one.
+	 * The first address the gateway is known by is the protected one:
+	 * the one the administrator set in the ARP table, or else the answer
+	 * to this host's own question.
 	 *
-	 * Taking it from the ARP table alone is too late: on the reply that
-	 * first resolves the gateway the entry is still incomplete, so the
-	 * protection would only appear on some later packet and everything
-	 * in between would go unguarded. When there is nothing cached yet,
-	 * protect what this packet is about to put there instead.
+	 * The answer is protected on the reply itself. On the reply that
+	 * first resolves the gateway the entry is still incomplete, so
+	 * protection read off the table would only appear on some later
+	 * packet and everything in between would go unguarded.
 	 *
-	 * But only when the packet is the answer to this host's own question:
-	 * a reply addressed to it, within arp_gw_learn_window() of its request
-	 * for the gateway, from a hardware address that can be a station's. Any
-	 * station can send a broadcast reply, a gratuitous one or a request
-	 * from the gateway's address before the gateway is first resolved.
-	 * Taking the address from that would protect the sender's, and the
-	 * real gateway would then be the claimant, refused or blocked. Such
-	 * a packet is kept off the table instead, so it cannot leave behind
-	 * an entry for the cached path above to protect on the next packet.
-	 * Nothing is lost by that: the table learns the gateway when this
-	 * host asks for it.
+	 * But only a reply addressed to this host, within
+	 * arp_gw_learn_window() of its request for the gateway, from a
+	 * hardware address that can be a station's. Any station can send a
+	 * broadcast reply, a gratuitous one or a request from the gateway's
+	 * address before the gateway is first resolved. Taking the address
+	 * from that would protect the sender's, and the real gateway would
+	 * then be the claimant, refused or blocked. Such a packet is kept off
+	 * the table instead. Nothing is lost by that: the table learns the
+	 * gateway when this host asks for it.
 	 */
 	if (!rec->protected) {
 		if (have_cached) {

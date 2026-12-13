@@ -58,9 +58,13 @@ set `0` where it is known to answer from one.
    Nothing that arrives on the wire can add a record.
 2. **Learn each gateway's address.** The first time a gateway is resolved,
    its hardware address becomes the protected address. It comes from the
-   ARP table if that already holds a valid entry, and otherwise from the
-   reply to this host's own request for the gateway. Until then no frame
-   claiming the gateway reaches the ARP table. From then on it is pinned.
+   reply to this host's own request for the gateway, or from a permanent
+   entry the administrator put in the ARP table. Any other entry the
+   table held for the gateway is failed when its record is made, since a
+   single forged frame can have put it there before, and the gateway is
+   asked again. Once the record is there, no frame claiming the gateway
+   reaches the ARP table until the address is learnt. From then on it is
+   pinned.
 3. **Check every ARP packet from a gateway's IP address** before it can
    change the ARP table. The protected address passes. A blocked address is
    refused, and so is any other address claiming the gateway; the ARP
