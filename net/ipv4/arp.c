@@ -188,6 +188,40 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
 #define ARP_CFG(net, field)	READ_ONCE(arp_cfg(net)->field)
 
 /*
+ * Any user can make a network namespace of their own and write its
+ * sysctls as often as they like. What that leaves in the log must not
+ * push the host's lines out of it.
+ *
+ * So at each call site the namespaces other than init_net take their
+ * rate limit from a budget of their own, which they share, rather than
+ * from the one init_net's lines take theirs from. However much they
+ * log, the host's lines keep their budget; however many namespaces a
+ * user makes, the site prints no more than one budget for all of them.
+ * A namespace can still use up what the other namespaces get at a site.
+ * Giving each its own would need a budget per site in every namespace.
+ *
+ * arp_ns_info() leaves init_net alone: only its administrator writes
+ * its sysctls, as only root writes /sys/kernel/arp_project.
+ */
+#define arp_ns_printk(net, limit_init, fmt, ...)			\
+({									\
+	static DEFINE_RATELIMIT_STATE(_init_rs,				\
+				      DEFAULT_RATELIMIT_INTERVAL,	\
+				      DEFAULT_RATELIMIT_BURST);		\
+	static DEFINE_RATELIMIT_STATE(_ns_rs,				\
+				      DEFAULT_RATELIMIT_INTERVAL,	\
+				      DEFAULT_RATELIMIT_BURST);		\
+									\
+	if (net_eq((net), &init_net) ?					\
+	    (!(limit_init) || __ratelimit(&_init_rs)) :			\
+	    __ratelimit(&_ns_rs))					\
+		printk(fmt, ##__VA_ARGS__);				\
+})
+
+#define arp_ns_info(net, fmt, ...)					\
+	arp_ns_printk(net, false, KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
+
+/*
  *	Interface to generic neighbour cache.
  */
 static u32 arp_hash(const void *pkey, const struct net_device *dev, __u32 *hash_rnd);
@@ -5266,8 +5300,9 @@ static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 	mutex_lock(&arp_cfg_mutex);
 	if (READ_ONCE(*field) != val) {
 		WRITE_ONCE(*field, val);
-		pr_info(ARP_PROJECT "%s: %s in namespace %u\n", table->procname,
-			val ? "Enabled" : "Disabled", agn->net->ns.inum);
+		arp_ns_info(agn->net, ARP_PROJECT "%s: %s in namespace %u\n",
+			    table->procname, val ? "Enabled" : "Disabled",
+			    agn->net->ns.inum);
 		if (field == &agn->cfg.enable)
 			arp_gw_enable_changed(agn->net, val);
 		else if (field == &agn->cfg.allow_multi)
@@ -5299,8 +5334,9 @@ static int arp_gw_sysctl_timeout(const struct ctl_table *table, int dir,
 	mutex_lock(&arp_cfg_mutex);
 	arp_gw_net_set_timeout(agn->net, val);
 	mutex_unlock(&arp_cfg_mutex);
-	pr_info(ARP_PROJECT "attacker_timeout: %u seconds in namespace %u\n",
-		val, agn->net->ns.inum);
+	arp_ns_info(agn->net,
+		    ARP_PROJECT "attacker_timeout: %u seconds in namespace %u\n",
+		    val, agn->net->ns.inum);
 
 	return 0;
 }
@@ -5333,10 +5369,11 @@ static int arp_gw_sysctl_clear(const struct ctl_table *table, int dir,
 	else
 		arp_gw_net_clear_attackers(agn->net);
 	mutex_unlock(&arp_cfg_mutex);
-	pr_info(ARP_PROJECT "%s: %s are cleared in namespace %u\n",
-		table->procname,
-		gw ? "Protected gateway addresses" : "Blocked hardware addresses",
-		agn->net->ns.inum);
+	arp_ns_info(agn->net, ARP_PROJECT "%s: %s are cleared in namespace %u\n",
+		    table->procname,
+		    gw ? "Protected gateway addresses" :
+			 "Blocked hardware addresses",
+		    agn->net->ns.inum);
 
 	return 0;
 }
