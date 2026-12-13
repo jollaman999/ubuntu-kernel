@@ -325,10 +325,13 @@ one through its sysctl.
 
 ``print_arp_info`` prints each packet on one line, so packets printed
 on two CPUs at once cannot interleave. It has a rate limit of its own,
-10 packets every 5 seconds, checked once per packet; a flood leaves a
-few packets in the log rather than thousands, and does not use up the
-``net_ratelimit()`` budget that the rest of the network stack's
-messages share.
+10 packets every 5 seconds in each namespace, checked once per packet;
+a flood leaves a few packets in the log rather than thousands, does not
+use up the ``net_ratelimit()`` budget that the rest of the network
+stack's messages share, and leaves the packets of the other namespaces
+in the log. The namespaces other than the host's (``init_net``) also
+share 50 packets every 5 seconds between them, so that many of them
+cannot fill the log together.
 
 ``ignore_gw_update_by_request`` and ``ignore_gw_update_by_reply`` are
 what makes a refusal hold. With one of them at 0, every packet of that
@@ -489,6 +492,23 @@ Log lines
 A line about one gateway ends with the device and the gateway it is
 about, as in ``(eth0, gateway 192.0.2.1)``; the table leaves that out.
 Each verdict line prints at most ten times in five seconds.
+
+Any user can make a network namespace of their own and have it log, so
+a line about a namespace other than the host's (``init_net``) also ends
+with ``in namespace N``, N being the number ``readlink
+/proc/PID/ns/net`` shows for it; a ``print_arp_info`` packet line has
+it after ``arp_print_info -`` instead, so that the line still ends with
+the packet. The host's lines are the ones without it::
+
+  arp: arp_project: arp_gw_apply_verdict: ARP spoofing attacker detected as 02:00:00:00:00:03 (eth0, gateway 192.0.2.1)
+  arp: arp_project: arp_gw_apply_verdict: ARP spoofing attacker detected as 02:00:00:00:00:03 (eth0, gateway 192.0.2.1) in namespace 4026532185
+  arp: arp_project: arp_print_info - in namespace 4026532185: received request on eth0 (c6:b7:28:9b:b0:65): sender 02:00:00:00:00:22 192.0.2.66, target 00:00:00:00:00:00 192.0.2.99
+
+The other namespaces' lines count against a budget of their own, ten
+times in five seconds for each line as well, which they share however
+many of them there are; they cannot use up what the host's lines get.
+What their ``net.ipv4.arp_project.*`` writes log is counted the same
+way; what the host's log is not limited.
 
 ==========================================================================  =====================
 Line                                                                        Meaning
