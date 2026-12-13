@@ -1,3 +1,16 @@
+linux (7.4.0-10.10) stonking; urgency=medium
+
+  * arp_project 4.3: an ARP entry from before a gateway's record, or one
+    written while nothing was protected, is relearnt instead of trusted;
+    two stations claiming a gateway back from a rejoin take nobody; a
+    probe that did not go out judges nothing; gateways past a device's
+    limit no longer keep the route walk going, and turning
+    arp_project_enable back on keeps ARP_GW_SYNC_GAP; log lines of other
+    network namespaces say which one and are rate limited apart from the
+    host's
+
+ -- jollaman999 <admin@jollaman999.com>  Mon, 14 Dec 2026 02:20:00 +0900
+
 linux (7.4.0-9.9) stonking; urgency=medium
 
   * Ubuntu SAUCE from stonking master-next (Ubuntu-7.3.0-24.24): drop
