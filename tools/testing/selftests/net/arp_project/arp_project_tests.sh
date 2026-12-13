@@ -399,7 +399,7 @@ ip netns exec v sysctl -qw net.ipv4.ip_forward=0
 ip -n v link del dm0
 
 # Extra tests, ARPT="A B" -> tests.d/A.sh tests.d/B.sh; all of them by default
-for t in ${ARPT-A B E7 D J F C G I H K R O P N S U Q}; do
+for t in ${ARPT-A B E7 D J F C G I H K R O P N S U Q L}; do
 	# shellcheck source=/dev/null
 	if [ -f "$HERE/tests.d/$t.sh" ]; then . "$HERE/tests.d/$t.sh"; else no "x-$t" "tests.d/$t.sh missing"; fi
 done
