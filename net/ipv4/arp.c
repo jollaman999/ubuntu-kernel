@@ -188,11 +188,18 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
 #define ARP_CFG(net, field)	READ_ONCE(arp_cfg(net)->field)
 
 /*
- * Any user can make a network namespace of their own and write its
- * sysctls as often as they like. What that leaves in the log must not
- * push the host's lines out of it.
+ * Any user can make a network namespace of their own and have it log:
+ * write its sysctls as often as they like, turn print_arp_info on for
+ * it, claim the gateway on a link of its own. Its lines must neither
+ * pass for the host's nor push the host's out of the log.
  *
- * So at each call site the namespaces other than init_net take their
+ * So a line about a namespace other than init_net ends with
+ * arp_log_tag(), " in namespace N" with N its inode number as
+ * /proc/PID/ns/net shows it, and init_net's lines stay as they were. A
+ * device name and an address can be made to look like the host's, the
+ * end of the line cannot.
+ *
+ * And at each call site the namespaces other than init_net take their
  * rate limit from a budget of their own, which they share, rather than
  * from the one init_net's lines take theirs from. However much they
  * log, the host's lines keep their budget; however many namespaces a
@@ -200,9 +207,14 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
  * A namespace can still use up what the other namespaces get at a site.
  * Giving each its own would need a budget per site in every namespace.
  *
- * arp_ns_info() leaves init_net alone: only its administrator writes
- * its sysctls, as only root writes /sys/kernel/arp_project.
+ * arp_ns_info_ratelimited() and arp_ns_warn_ratelimited() rate limit
+ * init_net as pr_*_ratelimited() does. arp_ns_info() and arp_ns_warn()
+ * leave init_net alone, for the lines that were not rate limited there
+ * before, such as those of its sysctls, which only its administrator
+ * writes.
  */
+static const char *arp_log_tag(const struct net *net);
+
 #define arp_ns_printk(net, limit_init, fmt, ...)			\
 ({									\
 	static DEFINE_RATELIMIT_STATE(_init_rs,				\
@@ -218,8 +230,14 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
 		printk(fmt, ##__VA_ARGS__);				\
 })
 
+#define arp_ns_info_ratelimited(net, fmt, ...)				\
+	arp_ns_printk(net, true, KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
+#define arp_ns_warn_ratelimited(net, fmt, ...)				\
+	arp_ns_printk(net, true, KERN_WARNING pr_fmt(fmt), ##__VA_ARGS__)
 #define arp_ns_info(net, fmt, ...)					\
 	arp_ns_printk(net, false, KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
+#define arp_ns_warn(net, fmt, ...)					\
+	arp_ns_printk(net, false, KERN_WARNING pr_fmt(fmt), ##__VA_ARGS__)
 
 /*
  *	Interface to generic neighbour cache.
@@ -422,6 +440,7 @@ static void arp_print_info(struct net_device *dev, struct arphdr *arp,
 	unsigned char *arp_ptr;
 	unsigned char *sha, *tha = NULL;
 	unsigned char *sip, *tip;
+	const char *tag = arp_log_tag(dev_net(dev));
 	const char *op;
 
 	arp_ptr = (unsigned char *)(arp + 1);
@@ -450,24 +469,39 @@ static void arp_print_info(struct net_device *dev, struct arphdr *arp,
 	/*
 	 * One line per packet: separate lines from packets printed on two
 	 * CPUs at once would interleave and could no longer be told apart.
+	 * The namespace goes in front, after the function, as the line is
+	 * looked for by what it ends with: "arp_print_info - in namespace
+	 * N: received request on eth0 ...".
 	 */
 	if (tha)
-		pr_info(ARP_PROJECT "%s - %s %s on %s (%*phC): sender %*phC %pI4, target %*phC %pI4\n",
-			__func__, is_send ? "sending" : "received", op,
+		pr_info(ARP_PROJECT "%s -%s%s %s %s on %s (%*phC): sender %*phC %pI4, target %*phC %pI4\n",
+			__func__, tag, *tag ? ":" : "",
+			is_send ? "sending" : "received", op,
 			dev->name, dev->addr_len, dev->dev_addr,
 			dev->addr_len, sha, sip, dev->addr_len, tha, tip);
 	else
-		pr_info(ARP_PROJECT "%s - %s %s on %s (%*phC): sender %*phC %pI4, target none %pI4\n",
-			__func__, is_send ? "sending" : "received", op,
+		pr_info(ARP_PROJECT "%s -%s%s %s %s on %s (%*phC): sender %*phC %pI4, target none %pI4\n",
+			__func__, tag, *tag ? ":" : "",
+			is_send ? "sending" : "received", op,
 			dev->name, dev->addr_len, dev->dev_addr,
 			dev->addr_len, sha, sip, tip);
 }
 
 /*
- * print_arp_info's own budget. Taking net_ratelimit()'s would let a flood
- * of ARP use up what every other networking message in the kernel shares.
+ * print_arp_info has budgets of its own. Taking net_ratelimit()'s would
+ * let a flood of ARP use up what every other networking message in the
+ * kernel shares. Each namespace has its own, see arp_print_ok(), so a
+ * namespace flooded with ARP leaves the packets of the others in the
+ * log. The namespaces other than init_net also take from arp_print_rs,
+ * which they share, so that many namespaces cannot fill the log between
+ * them; it is larger than one namespace's, so a single namespace cannot
+ * use it up.
  */
-static DEFINE_RATELIMIT_STATE(arp_print_rs, 5 * HZ, 10);
+#define ARP_PRINT_INTERVAL	(5 * HZ)
+#define ARP_PRINT_BURST		10
+static DEFINE_RATELIMIT_STATE(arp_print_rs, ARP_PRINT_INTERVAL,
+			      5 * ARP_PRINT_BURST);
+static bool arp_print_ok(const struct net *net);
 
 static int __arp_xmit(struct sk_buff *skb);
 
@@ -502,7 +536,7 @@ static int arp_send_dst(int type, int ptype, __be32 dest_ip,
 	 * packets in the log rather than thousands.
 	 */
 	if (ARP_CFG(dev_net(dev), enable) && ARP_CFG(dev_net(dev), print_info) &&
-	    __ratelimit(&arp_print_rs))
+	    arp_print_ok(dev_net(dev)))
 		arp_print_info(dev, arp_hdr(skb), 1);
 
 	skb_dst_set(skb, dst_clone(dst));
@@ -1280,9 +1314,10 @@ bool arp_gw_redirect_refused(struct net_device *dev, __be32 old_gw,
 	if (refused) {
 		trace_arp_gw_redirect(dev, old_gw, new_gw);
 		arp_gw_count(dev, LINUX_MIB_ARPGWREDIRECTREFUSED);
-		pr_info_ratelimited(ARP_PROJECT
-			"%s: %s refused an ICMP redirect from protected gateway %pI4 to unprotected %pI4\n",
-			__func__, dev->name, &old_gw, &new_gw);
+		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
+			"%s: %s refused an ICMP redirect from protected gateway %pI4 to unprotected %pI4%s\n",
+			__func__, dev->name, &old_gw, &new_gw,
+			arp_log_tag(dev_net(dev)));
 	}
 
 	return refused;
@@ -1361,10 +1396,12 @@ static bool allow_multi_gw_hwaddr = true;
 
 /*
  * The end of a line about one gateway, naming the device and the gateway
- * it is about: " (eth0, gateway 192.0.2.1)". The text before it stays
- * the same whatever the device, so a line can still be looked for by it.
+ * it is about: " (eth0, gateway 192.0.2.1)", followed by arp_log_tag()
+ * outside init_net. It takes dev->name, &gw and arp_log_tag(dev_net(dev)).
+ * The text before it stays the same whatever the device, so a line can
+ * still be looked for by it.
  */
-#define ARP_GW_WHERE		" (%s, gateway %pI4)"
+#define ARP_GW_WHERE		" (%s, gateway %pI4)%s"
 
 enum arp_gw_verdict {
 	ARP_GW_NOTHING,		/* nothing to say about this packet */
@@ -1713,6 +1750,10 @@ struct arp_gw_net {
 	 * nobody, so a container could make gateways outside its limit.
 	 */
 	struct mem_cgroup	*memcg;
+
+	/* What arp_log_tag() and arp_print_ok() give for the namespace. */
+	char			log_tag[sizeof(" in namespace 4294967295")];
+	struct ratelimit_state	print_rs;
 };
 
 #define ARP_GW_NET_RECHECK	0
@@ -1724,6 +1765,24 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net)
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
 	return &agn->cfg;
+}
+
+static const char *arp_log_tag(const struct net *net)
+{
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
+
+	return agn->log_tag;
+}
+
+/* Whether print_arp_info may print a packet of net, see arp_print_rs. */
+static bool arp_print_ok(const struct net *net)
+{
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
+
+	if (!__ratelimit(&agn->print_rs))
+		return false;
+
+	return net_eq(net, &init_net) || __ratelimit(&arp_print_rs);
 }
 
 static int arp_gw_sysctl_init(struct net *net, struct arp_gw_net *agn);
@@ -1949,18 +2008,19 @@ static void arp_gw_make(struct net_device *dev, __be32 gw)
 			seen++;
 
 	if (seen >= ARP_GW_ROUTED_MAX) {
-		pr_warn_ratelimited(ARP_PROJECT
-			"%s: %s has more than %d gateways, not protecting %pI4\n",
-			__func__, dev->name, ARP_GW_ROUTED_MAX, &gw);
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
+			"%s: %s has more than %d gateways, not protecting %pI4%s\n",
+			__func__, dev->name, ARP_GW_ROUTED_MAX, &gw,
+			arp_log_tag(dev_net(dev)));
 		return;
 	}
 
 	/* Charged to the namespace's memory cgroup, see arp_gw_sync_work(). */
 	rec = kzalloc(sizeof(*rec), GFP_KERNEL_ACCOUNT);
 	if (!rec) {
-		pr_warn_ratelimited(ARP_PROJECT
-			"%s: no memory for gateway %pI4 of %s, trying again later\n",
-			__func__, &gw, dev->name);
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
+			"%s: no memory for gateway %pI4 of %s, trying again later%s\n",
+			__func__, &gw, dev->name, arp_log_tag(dev_net(dev)));
 		arp_gw_sync_later(net_generic(dev_net(dev), arp_gw_net_id));
 		return;
 	}
@@ -2120,10 +2180,11 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 		return;
 
 	if (arp_gw_settle_entry(dev, rec, n, ha))
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry held %*phC while unguarded, dropped"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, ha, dev->name, &rec->gw);
+			__func__, dev->addr_len, ha,
+			dev->name, &rec->gw, arp_log_tag(dev_net(dev)));
 	neigh_release(n);
 }
 
@@ -2271,6 +2332,11 @@ static int __net_init arp_gw_net_init(struct net *net)
 	spin_lock_init(&agn->attacker_lock);
 	agn->nh_nb.notifier_call = arp_gw_nexthop_event;
 	agn->memcg = get_mem_cgroup_from_current();
+	if (!net_eq(net, &init_net))
+		snprintf(agn->log_tag, sizeof(agn->log_tag),
+			 " in namespace %u", net->ns.inum);
+	ratelimit_state_init(&agn->print_rs, ARP_PRINT_INTERVAL,
+			     ARP_PRINT_BURST);
 
 	/*
 	 * A namespace starts out with what /sys/kernel/arp_project shows.
@@ -2995,8 +3061,9 @@ static bool arp_is_attacker(const struct net_device *dev,
 	spin_unlock_bh(&agn->attacker_lock);
 
 	if (dropped)
-		pr_info(ARP_PROJECT "%s: %u blocked address(es) timed out\n",
-			__func__, dropped);
+		arp_ns_info(dev_net(dev),
+			    ARP_PROJECT "%s: %u blocked address(es) timed out%s\n",
+			    __func__, dropped, arp_log_tag(dev_net(dev)));
 
 	return match;
 }
@@ -3039,9 +3106,10 @@ static void arp_set_attacker(const struct net_device *dev,
 	spin_unlock_bh(&agn->attacker_lock);
 
 	if (evicted)
-		pr_warn_ratelimited(ARP_PROJECT
-			"%s: all %d slots were taken, dropped the oldest\n",
-			__func__, ARP_ATTACKER_SLOTS);
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
+			"%s: all %d slots were taken, dropped the oldest%s\n",
+			__func__, ARP_ATTACKER_SLOTS,
+			arp_log_tag(dev_net(dev)));
 }
 
 /* Drop one entry. Returns whether there was one. */
@@ -3177,13 +3245,15 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 			  0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
 		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
-		pr_warn(ARP_PROJECT "%s: Deleted gateway from ARP table"
-			ARP_GW_WHERE "\n", __func__, dev->name, &gw);
+		arp_ns_warn(dev_net(dev), ARP_PROJECT
+			"%s: Deleted gateway from ARP table" ARP_GW_WHERE "\n",
+			__func__, dev->name, &gw, arp_log_tag(dev_net(dev)));
 	} else if (READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP))
-		pr_info_ratelimited(ARP_PROJECT
+		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry holding %*phC is static, left in place"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, hwaddr, dev->name, &gw);
+			__func__, dev->addr_len, hwaddr,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 
 out:
 	neigh_release(n);
@@ -3214,12 +3284,12 @@ static void arp_gw_report_request(struct net_device *dev, __be32 gw,
 	if ((READ_ONCE(n->nud_state) & NUD_VALID) &&
 	    memchr_inv(ha, 0, dev->addr_len) &&
 	    !memcmp(ha, sha, dev->addr_len))
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC asked for the gateway it is cached as%s"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, sha,
 			trusted ? "" : " (link source does not match)",
-			dev->name, &gw);
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 
 	neigh_release(n);
 }
@@ -3258,10 +3328,11 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 
 	switch (verdict) {
 	case ARP_GW_NOT_PROVEN:
-		pr_info_ratelimited(ARP_PROJECT
+		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC never answered for the gateway, blocking nobody"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, claimant, dev->name, &gw);
+			__func__, dev->addr_len, claimant,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_UNPROBED:
 		pr_warn_ratelimited(ARP_PROJECT
@@ -3271,15 +3342,17 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 		break;
 	case ARP_GW_ATTACKER:
 		if (arp_gw_is_protected(dev, claimant)) {
-			pr_warn_ratelimited(ARP_PROJECT
+			arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: not blocking %*phC, it is the protected gateway"
 				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, claimant, dev->name, &gw);
+				__func__, dev->addr_len, claimant,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 		} else {
-			pr_warn_ratelimited(ARP_PROJECT
+			arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: ARP spoofing attacker detected as %*phC"
 				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, claimant, dev->name, &gw);
+				__func__, dev->addr_len, claimant,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 			arp_set_attacker(dev, claimant);
 			arp_gw_drop_entry(dev, gw, claimant);
 		}
@@ -3289,23 +3362,25 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 		 * The protected address is alive, so the table stays where
 		 * it is; the new port is only let through from now on.
 		 */
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC also answers for the gateway, accepting it as another gateway port"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, claimant, dev->name, &gw);
+			__func__, dev->addr_len, claimant,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_PORTS_FULL:
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC answers for the gateway too, but all %d further ports are taken; refused"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, claimant, ARP_GW_ALT_MACS,
-			dev->name, &gw);
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_REPLACED:
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: gateway looks replaced by %*phC, refused because allow_gw_hwaddr_change is off"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, claimant, dev->name, &gw);
+			__func__, dev->addr_len, claimant,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		break;
 	case ARP_GW_CONTESTED:
 		pr_warn_ratelimited(ARP_PROJECT
@@ -3322,17 +3397,17 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 		 * moves the table the usual way.
 		 */
 		if (verdict == ARP_GW_MOVED)
-			pr_warn_ratelimited(ARP_PROJECT
+			arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: gateway changed while its route was away, now protecting %*phC"
 				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, claimant, dev->name,
-				&gw);
+				__func__, dev->addr_len, claimant,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 		else
-			pr_warn_ratelimited(ARP_PROJECT
+			arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: gateway replaced, now protecting %*phC"
 				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, claimant, dev->name,
-				&gw);
+				__func__, dev->addr_len, claimant,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 		arp_gw_probe(dev, gw, claimant);
 		break;
 	default:
@@ -3466,9 +3541,9 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		return false;
 
 	if (print_info)
-		pr_info(ARP_PROJECT "%s - gateway %pI4 on %s, sender %*phC\n",
+		pr_info(ARP_PROJECT "%s - gateway %pI4 on %s, sender %*phC%s\n",
 			__func__, rec ? &sip : &tip, dev->name,
-			dev->addr_len, sha);
+			dev->addr_len, sha, arp_log_tag(dev_net(dev)));
 
 	trusted = arp_sha_matches_link(skb, sha);
 
@@ -3496,19 +3571,20 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		if (!arp_gw_is_protected(dev, sha)) {
 			trace_arp_gw_verdict(dev, gw, sha, "BLOCKED");
 			arp_gw_count(dev, LINUX_MIB_ARPGWBLOCKED);
-			pr_info_ratelimited(ARP_PROJECT
-					    "%s: %*phC was detected as an attacker!"
-					    ARP_GW_WHERE "\n",
-					    __func__, dev->addr_len, sha,
-					    dev->name, &gw);
+			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
+				"%s: %*phC was detected as an attacker!"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, sha,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 			deny = true;
 			goto decided;
 		}
 		if (arp_attacker_forget(dev, sha))
-			pr_warn_ratelimited(ARP_PROJECT
+			arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: %*phC is a protected gateway, unblocked"
 				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, sha, dev->name, &gw);
+				__func__, dev->addr_len, sha,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 	}
 
 	/* ... and to one of this host's own addresses. */
@@ -3545,10 +3621,11 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		*settle = true;
 		break;
 	case ARP_GW_PROBING:
-		pr_info_ratelimited(ARP_PROJECT
+		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC is claiming the gateway, probing both"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, sha, dev->name, &gw);
+			__func__, dev->addr_len, sha,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		deny = true;
 		break;
 	case ARP_GW_DENY:
@@ -3583,10 +3660,11 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		 * is enough to keep it off the table, and a real port proves
 		 * itself again on the next broadcast.
 		 */
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC was a gateway port but answered unasked, dropped"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, blocked, dev->name, &gw);
+			__func__, dev->addr_len, blocked,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		deny = true;
 		break;
 	case ARP_GW_UNSOLICITED:
@@ -3600,17 +3678,19 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		if (is_reply || tip == sip ||
 		    inet_addr_type_dev_table(dev_net(dev), dev, tip) ==
 		    RTN_LOCAL)
-			pr_info_ratelimited(ARP_PROJECT
+			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: %*phC claims the gateway without being asked, ignored"
 				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, sha, dev->name, &gw);
+				__func__, dev->addr_len, sha,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 		deny = true;
 		break;
 	case ARP_GW_REFUSED:
-		pr_info_ratelimited(ARP_PROJECT
+		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC stays refused for the gateway, not verifying it again yet"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, sha, dev->name, &gw);
+			__func__, dev->addr_len, sha,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		deny = true;
 		break;
 	case ARP_GW_NOT_PROVEN:
@@ -3659,10 +3739,11 @@ static void arp_gw_settle_learnt(struct net_device *dev, __be32 gw,
 	rcu_read_lock();
 	rec = arp_gw_find(dev, gw);
 	if (rec && arp_gw_settle_entry(dev, rec, n, ha))
-		pr_warn_ratelimited(ARP_PROJECT
+		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry took %*phC as its protection moved on, dropped"
 			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, ha, dev->name, &gw);
+			__func__, dev->addr_len, ha,
+			dev->name, &gw, arp_log_tag(dev_net(dev)));
 	rcu_read_unlock();
 }
 
@@ -3744,7 +3825,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	 * only comes with the packet's own line.
 	 */
 	if (ARP_CFG(net, enable) && ARP_CFG(net, print_info) &&
-	    __ratelimit(&arp_print_rs)) {
+	    arp_print_ok(net)) {
 		print_info = true;
 		arp_print_info(dev, arp, 0);
 	}
@@ -3888,9 +3969,9 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 				 */
 				if (ARP_CFG(net, enable) &&
 				    ARP_CFG(net, ignore_proxy)) {
-					pr_info_ratelimited(ARP_PROJECT
-						"%s: Ignoring proxy ARP...\n",
-						__func__);
+					arp_ns_info_ratelimited(net, ARP_PROJECT
+						"%s: Ignoring proxy ARP...%s\n",
+						__func__, arp_log_tag(net));
 					goto update_tables;
 				}
 
