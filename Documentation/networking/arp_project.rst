@@ -222,11 +222,22 @@ only the claimant    the protected address is gone      replacement, taken only
                                                         is set, or on the first
                                                         verdict after the
                                                         gateway's route came
-                                                        back
+                                                        back; never when
+                                                        another station
+                                                        answered the broadcast
+                                                        during the verification
 claimant silent      the packet named somebody else     nobody is blocked
 ===================  =================================  =========================
 
 The protected address has to answer once, a claimant two of the three.
+
+A second station that answers the same broadcast while a verification
+is open starts it over on itself, so the probes only ever reach the
+station that answered last, and any station can answer last. When the
+protected address stays silent in such a verification, nobody is taken
+and nobody is refused for ``ARP_VERIFY_HOLDOFF``: the protected address
+stays as it was and the line ``more than one station claimed the
+gateway`` is logged. A live protected address is judged as above.
 
 A replacement that is taken moves the protection to the new address at
 once. The ARP table follows on the new address's own answer: right
@@ -341,6 +352,8 @@ with no further ports either: those were the old gateway's.
 
 ``allow_gw_hwaddr_change`` off still lets one replacement through: on
 the first verdict after the gateway's route came back, see `Limits`_.
+Neither lets one through when more than one station claimed the gateway
+during the verification.
 
 ``ignore_gw_redirect`` covers a way around ARP altogether. An ICMP
 redirect that claims to come from a gateway moves the traffic for a
@@ -539,6 +552,13 @@ gateway changed while its route was away, now protecting X                  the 
                                                                             came back found
                                                                             the old address
                                                                             silent, so X was
+                                                                            taken
+more than one station claimed the gateway, last X, protected address kept   the old address
+                                                                            was silent but
+                                                                            another station
+                                                                            had answered the
+                                                                            broadcast beside
+                                                                            X, so nobody was
                                                                             taken
 gateway entry held X while unguarded, dropped                               the route came back
                                                                             or protection was
@@ -739,7 +759,12 @@ address answers and keeps the gateway. The exception ends with that
 verdict, or as soon as the old address answers something this host
 asked. An attacker that answers the broadcast and its probes while the
 old address is silent is taken just the same, so it is the same race as
-the first address learnt.
+the first address learnt. When the new network's gateway and somebody
+else both answer the broadcast, the verdict is contested and the old
+address stays protected; the exception then holds for the next verdict,
+so the gateway is taken once it answers alone. While both keep
+answering, write ``clear_gw_hwaddr`` to learn the gateway afresh, which
+is the first-address race again.
 
 **Sizes.** Up to 64 routed gateways per device; a route through a 65th
 is left unprotected and logged. Up to 8 records of gateways that lost

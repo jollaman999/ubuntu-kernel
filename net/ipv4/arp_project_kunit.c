@@ -131,6 +131,55 @@ static void arp_kt_protected_silent(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, rec->refused);
 }
 
+static void arp_kt_contested(struct kunit *test)
+{
+	struct arp_gw_cfg keep = { .allow_change = 0 };
+	struct arp_gw_cfg change = { .allow_change = 1 };
+	struct arp_gw_cfg strict = { .allow_multi = 0 };
+	struct arp_gw_rec *rec = arp_kt_rec(test);
+	unsigned char claimant[MAX_ADDR_LEN];
+
+	/* Back from a rejoin, but two stations claimed: nobody is taken. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS);
+	rec->contested = true;
+	rec->rejoined = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &keep, ETH_ALEN, claimant),
+			ARP_GW_CONTESTED);
+	KUNIT_EXPECT_MEMEQ(test, rec->protected_hwaddr, arp_kt_p, ETH_ALEN);
+	KUNIT_EXPECT_MEMEQ(test, claimant, arp_kt_c, ETH_ALEN);
+	KUNIT_EXPECT_TRUE(test, rec->rejoined);
+	KUNIT_EXPECT_FALSE(test, rec->refused);
+	KUNIT_EXPECT_FALSE(test, rec->verifying);
+	KUNIT_EXPECT_FALSE(test, rec->contested);
+
+	/* Nor with allow_gw_hwaddr_change. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS);
+	rec->contested = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &change, ETH_ALEN, claimant),
+			ARP_GW_CONTESTED);
+	KUNIT_EXPECT_MEMEQ(test, rec->protected_hwaddr, arp_kt_p, ETH_ALEN);
+
+	/* The rejoin left standing takes a single claimant next time. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS);
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &keep, ETH_ALEN, claimant),
+			ARP_GW_MOVED);
+	KUNIT_EXPECT_MEMEQ(test, rec->protected_hwaddr, arp_kt_c, ETH_ALEN);
+
+	/* With the protected address alive the contest changes nothing. */
+	memcpy(rec->protected_hwaddr, arp_kt_p, ETH_ALEN);
+	arp_kt_verified(rec, ARP_PROTECTED_ANSWERS, ARP_CLAIMANT_ANSWERS);
+	rec->contested = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &strict, ETH_ALEN, claimant),
+			ARP_GW_ATTACKER);
+
+	/* A claimant that never proved itself is still just not proven. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS - 1);
+	rec->contested = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &keep, ETH_ALEN, claimant),
+			ARP_GW_NOT_PROVEN);
+	KUNIT_EXPECT_TRUE(test, rec->refused);
+}
+
 static void arp_kt_ports(struct kunit *test)
 {
 	struct arp_gw_rec *rec = arp_kt_rec(test);
@@ -219,6 +268,7 @@ static struct kunit_case arp_project_cases[] = {
 	KUNIT_CASE(arp_kt_not_proven),
 	KUNIT_CASE(arp_kt_both_answer),
 	KUNIT_CASE(arp_kt_protected_silent),
+	KUNIT_CASE(arp_kt_contested),
 	KUNIT_CASE(arp_kt_ports),
 	KUNIT_CASE(arp_kt_asked),
 	KUNIT_CASE(arp_kt_station),
