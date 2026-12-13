@@ -37,10 +37,12 @@ The whole path, in order. Each step has a section of its own below.
    made nowhere else. See `Limits`_ for which gateways and how many.
 
 2. **The first address is learnt from this host's own question.** A
-   record starts with nothing protected. ``arp_gw_claim()`` fills it
-   from a valid ARP table entry, or from the reply to this host's
-   request for the gateway. Until then no frame claiming the gateway
-   reaches the ARP table.
+   record starts with nothing protected, and whatever the ARP table held
+   for the gateway is failed when the record is made. ``arp_gw_claim()``
+   fills it from the reply to this host's request for the gateway, or
+   from a permanent or noarp entry the administrator set. Once the
+   record is there no frame claiming the gateway reaches the ARP table
+   until then.
 
 3. **Every ARP packet from a gateway is judged first.** ``arp_process()``
    calls ``arp_gw_check()`` before it touches the ARP table. The
@@ -88,7 +90,8 @@ and ``ignore_gw_update_by_reply`` are set, see `Switches`_::
 ``arp_gw_claim()``::
 
   nothing protected yet
-     ARP table holds a valid gateway entry    -> protect that
+     ARP table holds a permanent or noarp
+     gateway entry                            -> protect that
      a reply to this host's request for the
      gateway, addressed to this host, within
      ARP_PROBE_WINDOW or the device's
@@ -139,7 +142,7 @@ sends it cannot hold the table on the port's address. The same rule
 keeps such a frame from setting the first protected address, opening a
 verification or counting as an answer to a probe.
 
-When the table holds nothing yet, the first address is taken from the
+When nothing is protected yet, the first address is taken from the
 reply itself: on the reply that first resolves the gateway the neighbour
 entry is still incomplete, so protection read off the table would only
 appear on some later packet. Only that one reply can set it. Any
@@ -151,6 +154,17 @@ without a log line, since the gateway itself may well ask for this host
 before this host asks for it; it is answered, and the table learns the
 gateway when this host asks. A unicast address here is one a station
 can have: not all zeros and, on Ethernet, not multicast.
+
+Of what the ARP table holds only a permanent or noarp entry is taken.
+Anything else may have been put there by whoever sent the gateway's
+address while there was no record to judge the packet: the record is
+made ``ARP_GW_SYNC_DELAY`` or more after the route is added, and in
+between a single request from the gateway's address writes its sender
+into the table, over an entry that was already resolved as well.
+``arp_gw_make()`` fails such an entry once the record is there, as
+``clear_gw_hwaddr`` does, so the next packet to the gateway asks the
+whole link. A packet that was judged just before that can still land
+in the table after it, which is why the entry is not taken even then.
 
 Verification
 ============
@@ -365,10 +379,12 @@ withdraws "this one is an attacker". ``clear_gw_hwaddr`` withdraws "the
 gateway is this address", which is what a real router swap needs, and
 what a machine that booted while an attack was already running needs.
 It also fails the gateways' ARP entries, permanent and noarp ones
-aside. Otherwise the next packet from a gateway's address would protect
-whatever its entry still held, the old router after a swap, and the new
-one would be refused all over again. The next packet to the gateway
-asks for it instead, and the answer is learnt as at first.
+aside. Otherwise this host would go on sending to whatever an entry
+still held, the old router after a swap, and a refresh of the entry
+only asks that address, so an old router still answering would be
+learnt again and the new one refused all over again. The next packet
+to the gateway asks the whole link instead, and the answer is learnt as
+at first.
 
 The three read files list every network namespace, so they are for
 root. They hold one page: when a list does not fit, the lines that do
@@ -585,13 +601,17 @@ Limits
 Most of these cannot be closed at the ARP layer.
 
 **The first address learnt is trusted.** Protection starts from the
-first answer to this host's broadcast for the gateway, or from a valid
-ARP table entry when there already is one. An attacker that answers that
-broadcast before the gateway does is protected, and so is an address
-the table already held, from before the route existed or from while
-arp_project was off: a machine booted into an attack protects the
-attacker. A host that moves to another network runs the same race on
-the first verdict after the route comes back, see below.
+first answer to this host's broadcast for the gateway, or from a
+permanent or noarp ARP table entry. An attacker that answers that
+broadcast before the gateway does is protected: a machine booted into
+an attack that answers first protects the attacker. What the table held
+from before the route existed is failed when the record is made and is
+not taken. An entry the table took while arp_project was off, or while
+the route was away, for a gateway whose address was never learnt is not
+taken either, but it stays, and its refresh asks that address alone: an
+attacker that answers it is learnt. A host that moves to another
+network runs the same race on the first verdict after the route comes
+back, see below.
 ``protected_gw_hwaddr`` shows what was taken and ``clear_gw_hwaddr`` is
 the only way out.
 
