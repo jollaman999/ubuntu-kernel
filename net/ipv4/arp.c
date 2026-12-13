@@ -1043,6 +1043,15 @@ struct arp_gw_rec {
 	unsigned long	protected_probe_at;
 	unsigned long	claimant_probe_at;
 	unsigned char	claimant_hwaddr[MAX_ADDR_LEN];
+	/*
+	 * Set when another claimant answered the broadcast while this
+	 * verification was open and it started over on the newer one.
+	 * The probes then only ever reach whichever answered last, which
+	 * an attacker can always arrange to be, so with the protected
+	 * address silent the verdict cannot say which of them is the
+	 * gateway. See ARP_GW_CONTESTED.
+	 */
+	bool		contested;
 
 	/*
 	 * Further hardware addresses accepted for this gateway, for a
@@ -1076,18 +1085,18 @@ struct arp_gw_rec {
 
 	/*
 	 * Set when a route goes through the gateway again after none did,
-	 * cleared by the first verdict after that or by the protected
-	 * address answering something this host asked it. A host that
-	 * leaves a network and joins another one finds a gateway at the
-	 * same address there often enough, and the address protected on
-	 * the old network then never answers again. Until the protected
-	 * address has shown itself alive on the link it came back on, a
-	 * claimant that proves itself while the protected address stays
-	 * silent is taken as the gateway of the new network, whatever
-	 * allow_gw_hwaddr_change says; otherwise the host would refuse the
-	 * new gateway until clear_gw_hwaddr is written. A gateway that is
-	 * still there, as after a link flap, answers its probe and keeps
-	 * its address.
+	 * cleared by the first verdict after that, other than a contested
+	 * one, or by the protected address answering something this host
+	 * asked it. A host that leaves a network and joins another one
+	 * finds a gateway at the same address there often enough, and the
+	 * address protected on the old network then never answers again.
+	 * Until the protected address has shown itself alive on the link
+	 * it came back on, a claimant that proves itself while the
+	 * protected address stays silent is taken as the gateway of the
+	 * new network, whatever allow_gw_hwaddr_change says; otherwise the
+	 * host would refuse the new gateway until clear_gw_hwaddr is
+	 * written. A gateway that is still there, as after a link flap,
+	 * answers its probe and keeps its address.
 	 */
 	bool		rejoined;
 
@@ -1311,6 +1320,7 @@ enum arp_gw_verdict {
 	ARP_GW_RELEARNED,	/* as above, and the address was taken */
 	ARP_GW_MOVED,		/* as above, taken after a rejoin */
 	ARP_GW_NOT_PROVEN,	/* claimant never answered a probe */
+	ARP_GW_CONTESTED,	/* more than one claimant, nobody taken */
 	ARP_GW_REFUSED,		/* claimant already refused, hold-off running */
 	ARP_GW_COGATEWAY,	/* claimant proved itself another gateway
 				 * port and was accepted */
@@ -1335,6 +1345,7 @@ static const char *arp_gw_verdict_name(enum arp_gw_verdict verdict)
 		[ARP_GW_RELEARNED]	= "RELEARNED",
 		[ARP_GW_MOVED]		= "MOVED",
 		[ARP_GW_NOT_PROVEN]	= "NOT_PROVEN",
+		[ARP_GW_CONTESTED]	= "CONTESTED",
 		[ARP_GW_REFUSED]	= "REFUSED",
 		[ARP_GW_COGATEWAY]	= "COGATEWAY",
 		[ARP_GW_PORTS_FULL]	= "PORTS_FULL",
@@ -1389,6 +1400,7 @@ static void __arp_gw_verify_reset(struct arp_gw_rec *rec)
 	rec->protected_probe_at = 0;
 	rec->claimant_probe_at = 0;
 	memset(rec->claimant_hwaddr, 0, sizeof(rec->claimant_hwaddr));
+	rec->contested = false;
 }
 
 /* Is this address already accepted as one of the gateway's ports?
@@ -2279,6 +2291,17 @@ static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
 			verdict = ARP_GW_COGATEWAY;
 		else
 			verdict = ARP_GW_PORTS_FULL;
+	} else if (rec->contested) {
+		/*
+		 * The protected address is silent and more than one station
+		 * answered for the gateway. Only the last of them was probed,
+		 * and being last is a matter of answering later, which any
+		 * station on the link can do. Taking it would hand the
+		 * gateway to whoever waits out the real one, so nothing is
+		 * taken, however allow_gw_hwaddr_change is set and whether
+		 * or not the route came back.
+		 */
+		verdict = ARP_GW_CONTESTED;
 	} else if (READ_ONCE(cfg->allow_change)) {
 		memcpy(rec->protected_hwaddr, rec->claimant_hwaddr, addr_len);
 		__arp_gw_alts_clear(rec);
@@ -2299,16 +2322,26 @@ static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
 	/*
 	 * One verdict is all a rejoin earns. Past it the gateway has been
 	 * judged on the link it came back on, and a later claim is judged
-	 * by the usual rules.
+	 * by the usual rules. A contested verdict judged nobody, so the
+	 * rejoin stands for the next one: once a single station answers,
+	 * it is judged as it would have been without the race.
 	 */
-	rec->rejoined = false;
+	if (verdict != ARP_GW_CONTESTED)
+		rec->rejoined = false;
 
+	/*
+	 * A contested verdict refuses nobody for the hold-off. Refusing the
+	 * last claimant would only leave the others to answer the next
+	 * broadcast alone: the real gateway, when it was last, would be
+	 * kept out while an attacker that answered beside it is verified
+	 * uncontested.
+	 */
 	if (verdict == ARP_GW_NOT_PROVEN || verdict == ARP_GW_REPLACED ||
 	    verdict == ARP_GW_PORTS_FULL) {
 		memcpy(rec->refused_hwaddr, rec->claimant_hwaddr, addr_len);
 		rec->refused_at = arp_stamp();
 		rec->refused = true;
-	} else {
+	} else if (verdict != ARP_GW_CONTESTED) {
 		rec->refused = false;
 	}
 
@@ -2371,7 +2404,9 @@ static void arp_gw_verify_arm(struct arp_gw_net *agn, unsigned long when)
  *
  *     only the claimant    the protected address is gone, so the gateway
  *                          was replaced rather than attacked. It is
- *                          taken only when allow_gw_hwaddr_change is set.
+ *                          taken only when allow_gw_hwaddr_change is set,
+ *                          and never when another station answered the
+ *                          broadcast as well during the verification.
  *
  *     claimant silent      whoever sent the packet put somebody else's
  *                          address in it. Nobody is blocked.
@@ -2601,14 +2636,18 @@ static enum arp_gw_verdict arp_gw_claim(struct net_device *dev,
 
 	/*
 	 * A new claim, or a second claimant while one is being verified, in
-	 * which case the verification starts over on the newest one. The
-	 * first round goes out now unless the probe throttle holds it back;
-	 * either way verify_work takes it from here.
+	 * which case the verification starts over on the newest one and is
+	 * marked contested, see ARP_GW_CONTESTED. The first round goes out
+	 * now unless the probe throttle holds it back; either way
+	 * verify_work takes it from here.
 	 */
 	if (!rec->verifying ||
 	    memcmp(rec->claimant_hwaddr, sha, dev->addr_len)) {
+		bool contested = rec->verifying;
+
 		__arp_gw_verify_reset(rec);
 		rec->verifying = true;
+		rec->contested = contested;
 		rec->verify_start = arp_stamp();
 		memcpy(rec->claimant_hwaddr, sha, dev->addr_len);
 		__arp_gw_next_round(rec, dev->addr_len, probe_protected,
@@ -2963,6 +3002,7 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 		arp_gw_count(dev, LINUX_MIB_ARPGWPORTACCEPTED);
 		break;
 	case ARP_GW_REPLACED:
+	case ARP_GW_CONTESTED:
 		arp_gw_count(dev, LINUX_MIB_ARPGWREPLACEREFUSED);
 		break;
 	case ARP_GW_RELEARNED:
@@ -3015,6 +3055,12 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 	case ARP_GW_REPLACED:
 		pr_warn_ratelimited(ARP_PROJECT
 			"%s: gateway looks replaced by %*phC, refused because allow_gw_hwaddr_change is off"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, claimant, dev->name, &gw);
+		break;
+	case ARP_GW_CONTESTED:
+		pr_warn_ratelimited(ARP_PROJECT
+			"%s: more than one station claimed the gateway, last %*phC, protected address kept"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, claimant, dev->name, &gw);
 		break;
@@ -3322,6 +3368,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		deny = true;
 		break;
 	case ARP_GW_NOT_PROVEN:
+	case ARP_GW_CONTESTED:
 	case ARP_GW_ATTACKER:
 	case ARP_GW_COGATEWAY:
 	case ARP_GW_PORTS_FULL:

@@ -84,7 +84,7 @@ set `0` where it is known to answer from one.
    | Who answered | What it means | What happens |
    |---|---|---|
    | both | one gateway with two ports, or an attacker beside a live gateway | accepted as another port with `allow_multi_gw_hwaddr` `1` (default), blocked with `0`. Refused, not blocked, when the gateway already has 8 further ports |
-   | only the claimant | the protected address is gone | the new address is taken only with `allow_gw_hwaddr_change` `1`, or on the first verdict after the gateway's route came back, as when the host moved to another network. Otherwise it is refused and logged |
+   | only the claimant | the protected address is gone | the new address is taken only with `allow_gw_hwaddr_change` `1`, or on the first verdict after the gateway's route came back, as when the host moved to another network. Otherwise it is refused and logged. Never taken when another station also answered the broadcast during the verification: the old address stays protected, and while both keep answering only `clear_gw_hwaddr` learns the gateway again |
    | not the claimant | the packet named somebody else | nobody is blocked |
 
    A claimant that did not answer, whose replacement was refused, or for
