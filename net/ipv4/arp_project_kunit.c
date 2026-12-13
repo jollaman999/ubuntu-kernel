@@ -199,6 +199,50 @@ static void arp_kt_contested(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, rec->refused);
 }
 
+static void arp_kt_unprobed(struct kunit *test)
+{
+	struct arp_gw_cfg change = { .allow_change = 1, .allow_multi = 1 };
+	struct arp_gw_rec *rec = arp_kt_rec(test);
+	unsigned char claimant[MAX_ADDR_LEN];
+
+	/* The protected address missed a probe and stayed silent. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS);
+	rec->protected_unsent = true;
+	rec->rejoined = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &change, ETH_ALEN, claimant),
+			ARP_GW_UNPROBED);
+	KUNIT_EXPECT_MEMEQ(test, claimant, arp_kt_c, ETH_ALEN);
+	KUNIT_EXPECT_MEMEQ(test, rec->protected_hwaddr, arp_kt_p, ETH_ALEN);
+	KUNIT_EXPECT_FALSE(test, rec->refused);
+	KUNIT_EXPECT_TRUE(test, rec->rejoined);
+	KUNIT_EXPECT_FALSE(test, rec->verifying);
+	KUNIT_EXPECT_FALSE(test, rec->protected_unsent);
+
+	/* The claimant missed one and answered too seldom: not refused. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS - 1);
+	rec->claimant_unsent = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &change, ETH_ALEN, claimant),
+			ARP_GW_UNPROBED);
+	KUNIT_EXPECT_FALSE(test, rec->refused);
+	KUNIT_EXPECT_FALSE(test, rec->claimant_unsent);
+
+	/* Every probe to the claimant went out, so its silence is its own. */
+	arp_kt_verified(rec, 0, ARP_CLAIMANT_ANSWERS - 1);
+	rec->protected_unsent = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &change, ETH_ALEN, claimant),
+			ARP_GW_NOT_PROVEN);
+	KUNIT_EXPECT_TRUE(test, rec->refused);
+
+	/* Both sides answered: a missed probe takes nothing from that. */
+	rec->refused = false;
+	arp_kt_verified(rec, ARP_PROTECTED_ANSWERS, ARP_CLAIMANT_ANSWERS);
+	rec->protected_unsent = true;
+	rec->claimant_unsent = true;
+	KUNIT_EXPECT_EQ(test, __arp_gw_judge(rec, &change, ETH_ALEN, claimant),
+			ARP_GW_COGATEWAY);
+	KUNIT_EXPECT_MEMEQ(test, rec->protected_hwaddr, arp_kt_p, ETH_ALEN);
+}
+
 static void arp_kt_ports(struct kunit *test)
 {
 	struct arp_gw_rec *rec = arp_kt_rec(test);
@@ -289,6 +333,7 @@ static struct kunit_case arp_project_cases[] = {
 	KUNIT_CASE(arp_kt_both_answer),
 	KUNIT_CASE(arp_kt_protected_silent),
 	KUNIT_CASE(arp_kt_contested),
+	KUNIT_CASE(arp_kt_unprobed),
 	KUNIT_CASE(arp_kt_ports),
 	KUNIT_CASE(arp_kt_asked),
 	KUNIT_CASE(arp_kt_station),

@@ -435,24 +435,31 @@ static void arp_print_info(struct net_device *dev, struct arphdr *arp,
  */
 static DEFINE_RATELIMIT_STATE(arp_print_rs, 5 * HZ, 10);
 
-/* Create and send an arp packet. */
-static void arp_send_dst(int type, int ptype, __be32 dest_ip,
-			 struct net_device *dev, __be32 src_ip,
-			 const unsigned char *dest_hw,
-			 const unsigned char *src_hw,
-			 const unsigned char *target_hw,
-			 struct dst_entry *dst)
+static int __arp_xmit(struct sk_buff *skb);
+
+/*
+ * Create and send an arp packet.
+ *
+ * arp_project: returns 0 once the packet is handed to the device, see
+ * __arp_xmit().
+ */
+static int arp_send_dst(int type, int ptype, __be32 dest_ip,
+			struct net_device *dev, __be32 src_ip,
+			const unsigned char *dest_hw,
+			const unsigned char *src_hw,
+			const unsigned char *target_hw,
+			struct dst_entry *dst)
 {
 	struct sk_buff *skb;
 
 	/* arp on this interface. */
 	if (dev->flags & IFF_NOARP)
-		return;
+		return -EINVAL;
 
 	skb = arp_create(type, ptype, dest_ip, dev, src_ip,
 			 dest_hw, src_hw, target_hw);
 	if (!skb)
-		return;
+		return -ENOMEM;
 
 	/*
 	 * arp_project
@@ -465,7 +472,7 @@ static void arp_send_dst(int type, int ptype, __be32 dest_ip,
 		arp_print_info(dev, arp_hdr(skb), 1);
 
 	skb_dst_set(skb, dst_clone(dst));
-	arp_xmit(skb);
+	return __arp_xmit(skb);
 }
 
 void arp_send(int type, int ptype, __be32 dest_ip,
@@ -806,15 +813,28 @@ static int arp_xmit_finish(struct net *net, struct sock *sk, struct sk_buff *skb
 
 /*
  *	Send an arp packet.
+ *
+ *	arp_project: returns 0 once the packet is handed to the device, or
+ *	what kept it from going out: NF_ARP_OUT dropping it, or the device's
+ *	egress or qdisc. A probe that never went out cannot be answered.
  */
-void arp_xmit(struct sk_buff *skb)
+static int __arp_xmit(struct sk_buff *skb)
 {
+	int rc;
+
 	rcu_read_lock();
 	/* Send it off, maybe filter it using firewalling first.  */
-	NF_HOOK(NFPROTO_ARP, NF_ARP_OUT,
-		dev_net_rcu(skb->dev), NULL, skb, NULL, skb->dev,
-		arp_xmit_finish);
+	rc = NF_HOOK(NFPROTO_ARP, NF_ARP_OUT,
+		     dev_net_rcu(skb->dev), NULL, skb, NULL, skb->dev,
+		     arp_xmit_finish);
 	rcu_read_unlock();
+
+	return net_xmit_eval(rc);
+}
+
+void arp_xmit(struct sk_buff *skb)
+{
+	__arp_xmit(skb);
 }
 EXPORT_SYMBOL(arp_xmit);
 
@@ -1052,6 +1072,9 @@ struct arp_gw_rec {
 	 * gateway. See ARP_GW_CONTESTED.
 	 */
 	bool		contested;
+	/* A probe to that side did not go out, see arp_gw_probe_round(). */
+	bool		protected_unsent;
+	bool		claimant_unsent;
 
 	/*
 	 * Further hardware addresses accepted for this gateway, for a
@@ -1321,6 +1344,7 @@ enum arp_gw_verdict {
 	ARP_GW_MOVED,		/* as above, taken after a rejoin */
 	ARP_GW_NOT_PROVEN,	/* claimant never answered a probe */
 	ARP_GW_CONTESTED,	/* more than one claimant, nobody taken */
+	ARP_GW_UNPROBED,	/* a probe did not go out, nothing judged */
 	ARP_GW_REFUSED,		/* claimant already refused, hold-off running */
 	ARP_GW_COGATEWAY,	/* claimant proved itself another gateway
 				 * port and was accepted */
@@ -1346,6 +1370,7 @@ static const char *arp_gw_verdict_name(enum arp_gw_verdict verdict)
 		[ARP_GW_MOVED]		= "MOVED",
 		[ARP_GW_NOT_PROVEN]	= "NOT_PROVEN",
 		[ARP_GW_CONTESTED]	= "CONTESTED",
+		[ARP_GW_UNPROBED]	= "UNPROBED",
 		[ARP_GW_REFUSED]	= "REFUSED",
 		[ARP_GW_COGATEWAY]	= "COGATEWAY",
 		[ARP_GW_PORTS_FULL]	= "PORTS_FULL",
@@ -1401,6 +1426,8 @@ static void __arp_gw_verify_reset(struct arp_gw_rec *rec)
 	rec->claimant_probe_at = 0;
 	memset(rec->claimant_hwaddr, 0, sizeof(rec->claimant_hwaddr));
 	rec->contested = false;
+	rec->protected_unsent = false;
+	rec->claimant_unsent = false;
 }
 
 /* Is this address already accepted as one of the gateway's ports?
@@ -2292,16 +2319,51 @@ static struct pernet_operations arp_gw_net_ops = {
  * to it is the one piece of evidence here that the sender of a packet
  * cannot write for somebody else.
  */
-static void arp_gw_probe(struct net_device *dev, __be32 gw,
+static bool arp_gw_probe(struct net_device *dev, __be32 gw,
 			 const unsigned char *target_ha)
 {
 	__be32 saddr = inet_select_addr(dev, gw, RT_SCOPE_LINK);
 
 	if (!saddr)
+		return false;
+
+	return !arp_send_dst(ARPOP_REQUEST, ETH_P_ARP, gw, dev, saddr,
+			     target_ha, dev->dev_addr, NULL, NULL);
+}
+
+/*
+ * Send the two probes of a round. A probe that did not go out, for want
+ * of a source address or of memory, or dropped by NF_ARP_OUT or by the
+ * device's egress or qdisc, cannot be answered, so it is noted for the
+ * verdict, see __arp_gw_unprobed(). Nothing to answer, nothing taken as
+ * an answer either. The note goes to the verification of the claimant
+ * probed here; one opened on another claimant meanwhile is left alone.
+ * Called under rcu_read_lock().
+ */
+static void arp_gw_probe_round(struct net_device *dev,
+			       struct arp_gw_rec *rec,
+			       const unsigned char *probe_protected,
+			       const unsigned char *probe_claimant)
+{
+	bool protected_sent = arp_gw_probe(dev, rec->gw, probe_protected);
+	bool claimant_sent = arp_gw_probe(dev, rec->gw, probe_claimant);
+
+	if (protected_sent && claimant_sent)
 		return;
 
-	arp_send(ARPOP_REQUEST, ETH_P_ARP, gw, dev, saddr, target_ha,
-		 dev->dev_addr, NULL);
+	spin_lock_bh(&rec->lock);
+	if (rec->verifying && rec->addr_len == dev->addr_len &&
+	    !memcmp(rec->claimant_hwaddr, probe_claimant, dev->addr_len)) {
+		if (!protected_sent) {
+			rec->protected_unsent = true;
+			rec->protected_probe_at = 0;
+		}
+		if (!claimant_sent) {
+			rec->claimant_unsent = true;
+			rec->claimant_probe_at = 0;
+		}
+	}
+	spin_unlock_bh(&rec->lock);
 }
 
 /*
@@ -2370,6 +2432,23 @@ static unsigned long __arp_gw_next_event(const struct arp_gw_rec *rec)
 }
 
 /*
+ * Is the silence the verdict would rest on only this host's? Too few
+ * answers from the claimant, or none from the protected address, say
+ * nothing when a probe to that side never went out: read as a verdict
+ * they would refuse a real new gateway for ARP_VERIFY_HOLDOFF, or move
+ * the protected address to the claimant while the gateway is alive.
+ * Callers hold rec->lock.
+ */
+static bool __arp_gw_unprobed(const struct arp_gw_rec *rec)
+{
+	if (rec->claimant_replies < ARP_CLAIMANT_ANSWERS)
+		return rec->claimant_unsent;
+
+	return rec->protected_replies < ARP_PROTECTED_ANSWERS &&
+	       rec->protected_unsent;
+}
+
+/*
  * Read the verdict off the answers the rounds collected and close the
  * verification. The claimant is copied to claimant_out for whatever the
  * verdict calls for. Callers hold rec->lock.
@@ -2382,6 +2461,16 @@ static enum arp_gw_verdict __arp_gw_judge(struct arp_gw_rec *rec,
 	enum arp_gw_verdict verdict;
 
 	memcpy(claimant_out, rec->claimant_hwaddr, addr_len);
+
+	/*
+	 * Nothing is judged: the claimant is neither refused nor taken,
+	 * and a rejoin keeps its verdict for the next verification, which
+	 * the claimant's next answer to this host's broadcast opens.
+	 */
+	if (__arp_gw_unprobed(rec)) {
+		__arp_gw_verify_reset(rec);
+		return ARP_GW_UNPROBED;
+	}
 
 	if (rec->claimant_replies < ARP_CLAIMANT_ANSWERS) {
 		verdict = ARP_GW_NOT_PROVEN;
@@ -3140,6 +3229,12 @@ static void arp_gw_apply_verdict(struct net_device *dev, __be32 gw,
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, claimant, dev->name, &gw);
 		break;
+	case ARP_GW_UNPROBED:
+		pr_warn_ratelimited(ARP_PROJECT
+			"%s: probes for the gateway did not go out, %*phC neither taken nor refused"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, claimant, dev->name, &gw);
+		break;
 	case ARP_GW_ATTACKER:
 		if (arp_gw_is_protected(dev, claimant)) {
 			pr_warn_ratelimited(ARP_PROJECT
@@ -3249,10 +3344,8 @@ static bool arp_gw_verify_step(struct net_device *dev,
 	}
 	spin_unlock_bh(&rec->lock);
 
-	if (probe) {
-		arp_gw_probe(dev, rec->gw, probe_protected);
-		arp_gw_probe(dev, rec->gw, probe_claimant);
-	}
+	if (probe)
+		arp_gw_probe_round(dev, rec, probe_protected, probe_claimant);
 
 	if (verdict != ARP_GW_NOTHING)
 		arp_gw_apply_verdict(dev, rec->gw, verdict, claimant);
@@ -3405,10 +3498,9 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 			       for_us, to_local, learn_for_us, probe_protected,
 			       probe_claimant, blocked);
 
-	if (memchr_inv(probe_protected, 0, dev->addr_len))
-		arp_gw_probe(dev, gw, probe_protected);
+	/* __arp_gw_next_round() fills in both or neither. */
 	if (memchr_inv(probe_claimant, 0, dev->addr_len))
-		arp_gw_probe(dev, gw, probe_claimant);
+		arp_gw_probe_round(dev, rec, probe_protected, probe_claimant);
 
 	trace_arp_gw_verdict(dev, gw, sha, arp_gw_verdict_name(verdict));
 	if (verdict == ARP_GW_EVICTED)
@@ -3489,6 +3581,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 		break;
 	case ARP_GW_NOT_PROVEN:
 	case ARP_GW_CONTESTED:
+	case ARP_GW_UNPROBED:
 	case ARP_GW_ATTACKER:
 	case ARP_GW_COGATEWAY:
 	case ARP_GW_PORTS_FULL:
