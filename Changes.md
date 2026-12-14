@@ -47,3 +47,8 @@ Ubuntu-specific features not supported anymore:
  - UBUNTU: SAUCE: net: ena: fix too long default tx interrupt moderation interval
  - UBUNTU: SAUCE: (lockdown) security: use default hook return value
  - UBUNTU: SAUCE: (no-up) Input: Cypress PS/2 Trackpad simulated multitouch
+
+7.4:
+ - UBUNTU: SAUCE: binder: turn into module
+ - UBUNTU: SAUCE: binder: give binder_alloc its own debug mask file
+ - UBUNTU: SAUCE: i2c: i801: Do not instantiate spd5118 under SPD Write Disable
