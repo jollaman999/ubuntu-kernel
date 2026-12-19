@@ -1,3 +1,15 @@
+linux (7.4.0-12.12) stonking; urgency=medium
+
+  * Rebased onto Ubuntu's new linux-unstable 7.4.0-3.3 (on v7.4-rc7)
+    instead of 7.4.0-1.1 with the v7.4-rc4 to rc7 merges, with the
+    arp_project changes picked on top again. Three of our commits drop
+    out because 7.4.0-3.3 already has them: the updateconfigs after rc5
+    and rc6, and the MokListRT certificate SAUCE
+  * Keep the gcc 15.3 values of CC_HAS_COUNTED_BY_PTR and
+    CC_OPT_DIAGNOSTICS_SHOW_CONTEXT, which 7.4.0-3.3 set for gcc 16.2
+
+ -- jollaman999 <admin@jollaman999.com>  Sat, 19 Dec 2026 13:15:15 +0900
+
 linux (7.4.0-11.11) stonking; urgency=medium
 
   * Upstream v7.4-rc7, merged in as a merge commit over v7.4-rc6, with
