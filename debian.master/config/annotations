@@ -2703,7 +2703,6 @@ CONFIG_CC_HAS_BRANCH_PROT_PAC_RET               policy<{'arm64': 'y'}>
 CONFIG_CC_HAS_BRANCH_PROT_PAC_RET_BTI           policy<{'arm64': 'y'}>
 CONFIG_CC_HAS_BUILTIN_FFS                       policy<{'s390x': 'y'}>
 CONFIG_CC_HAS_COUNTED_BY                        policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
-CONFIG_CC_HAS_COUNTED_BY_PTR                    policy<{'amd64': 'y', 'arm64': 'y', 'armhf': 'y', 'ppc64el': 'y', 'riscv64': 'y', 's390x': 'y'}>
 CONFIG_CC_HAS_ELFV2                             policy<{'ppc64el': 'y'}>
 CONFIG_CC_HAS_ENTRY_PADDING                     policy<{'amd64': 'y'}>
 CONFIG_CC_HAS_IBT                               policy<{'amd64': 'y'}>
@@ -2740,7 +2739,7 @@ CONFIG_CC_OPTIMIZE_FOR_SIZE                     policy<{'amd64': 'n', 'arm64': '
 CONFIG_CC_OPT_ALLOW_STORE_DATA_RACES_PARAM      policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_CF_PROTECTION_BRANCH              policy<{'amd64': '"-fcf-protection=branch -fno-jump-tables"'}>
 CONFIG_CC_OPT_CF_PROTECTION_NONE                policy<{'amd64': '"-fcf-protection=none"'}>
-CONFIG_CC_OPT_DIAGNOSTICS_SHOW_CONTEXT          policy<{'amd64': '"-fdiagnostics-show-context=2"', 'arm64': '"-fdiagnostics-show-context=2"', 'armhf': '"-fdiagnostics-show-context=2"', 'ppc64el': '"-fdiagnostics-show-context=2"', 'riscv64': '"-fdiagnostics-show-context=2"', 's390x': '"-fdiagnostics-show-context=2"'}>
+CONFIG_CC_OPT_DIAGNOSTICS_SHOW_CONTEXT          policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_DIAGNOSTICS_SHOW_INLINING_CHAIN   policy<{'amd64': '""', 'arm64': '""', 'armhf': '""', 'ppc64el': '""', 'riscv64': '""', 's390x': '""'}>
 CONFIG_CC_OPT_FALIGN_JUMPS                      policy<{'amd64': '"-falign-jumps=1"'}>
 CONFIG_CC_OPT_FALIGN_LOOPS                      policy<{'amd64': '"-falign-loops=1"'}>
