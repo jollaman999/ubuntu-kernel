@@ -1,3 +1,17 @@
+linux (7.4.0-13.13) stonking; urgency=medium
+
+  * Upstream v7.4, merged in as a merge commit over linux-unstable
+    7.4.0-3.3, with our changes picked on top again. Every upstream fix
+    of stable v7.3.10 and v7.3.11 is in it. The ntfs3 double ni_unlock()
+    SAUCE drops out because v7.4 has it
+  * Ubuntu SAUCE from stonking master-next (Ubuntu-7.3.0-27.27):
+    apparmor: use fine grained inet mediation for AF_UNSPEC disconnect
+    (LP: #2193729)
+  * Record the new compiler option CC_OPT_WNO_UNSEQUENCED_VOLATILE of v7.4
+    in the config annotations
+
+ -- jollaman999 <admin@jollaman999.com>  Thu, 24 Dec 2026 02:40:29 +0900
+
 linux (7.4.0-12.12) stonking; urgency=medium
 
   * Rebased onto Ubuntu's new linux-unstable 7.4.0-3.3 (on v7.4-rc7)
