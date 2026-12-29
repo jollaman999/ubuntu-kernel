@@ -28,11 +28,12 @@ host that is not one is ignored as well (`ignore_gw_redirect`).
 
 The knobs live in `/sys/kernel/arp_project/`. `cat how_to_use` prints the
 manual; `how_to_use_ko` is the Korean one. The lists there cover every
-network namespace and are for root; inside a namespace or a container,
-`/proc/net/arp_project/` shows that namespace's own protected gateways,
-further ports and blocked addresses. A setting written in sysfs goes to
-every namespace; `sysctl net.ipv4.arp_project.*` changes, or clears, one
-namespace only.
+network namespace, and a setting written there goes to every namespace, so
+both take root with `CAP_NET_ADMIN` over the host. Inside a namespace or a
+container, `/proc/net/arp_project/` shows that namespace's own protected
+gateways, further ports and blocked addresses.
+`sysctl net.ipv4.arp_project.*` changes, or clears, one namespace only, and
+writing it takes `CAP_NET_ADMIN` over that namespace.
 
 A gateway that does not answer from a single hardware address (an HA pair, a
 bonded link) is handled by `allow_multi_gw_hwaddr`. At the default `1`, a
@@ -55,16 +56,22 @@ set `0` where it is known to answer from one.
    arp_project reads the routing table and keeps a record for every IPv4
    gateway a route goes through, on each device. That covers the default
    route, every other route, and a backup route that is not in use yet.
-   Nothing that arrives on the wire can add a record.
+   Nothing that arrives on the wire can add a record. While routes keep
+   changing, a new gateway can go unprotected for up to a second. In a
+   network namespace other than the host's, such as a container's, with a
+   large routing table that is up to 10 seconds, for every 256 new gateways.
 2. **Learn each gateway's address.** The first time a gateway is resolved,
    its hardware address becomes the protected address. It comes from the
    reply to this host's own request for the gateway, or from a permanent
    entry the administrator put in the ARP table. Any other entry the
    table held for the gateway is failed when its record is made, since a
    single forged frame can have put it there before, and the gateway is
-   asked again. Once the record is there, no frame claiming the gateway
-   reaches the ARP table until the address is learnt. From then on it is
-   pinned.
+   asked again. Only an entry a control plane marked `extern_valid` is
+   never failed; this host asks the whole link a few times instead, and the
+   entry stays until the gateway answers. If such an entry later holds a
+   blocked address, this host keeps asking, about every eight seconds.
+   Once the record is there, no frame claiming the gateway reaches the ARP
+   table until the address is learnt. From then on it is pinned.
 3. **Check every ARP packet from a gateway's IP address** before it can
    change the ARP table. The protected address passes. A blocked address is
    refused, and so is any other address claiming the gateway; the ARP
@@ -89,7 +96,8 @@ set `0` where it is known to answer from one.
 
    A claimant that did not answer, whose replacement was refused, or for
    which no port was left, is not verified again for 60 seconds. It stays
-   refused during that time.
+   refused during that time, unless every route through the gateway goes
+   away and one comes back.
 6. **Undo it by hand when needed.** Up to 16 blocked addresses are kept for
    each network namespace, and the oldest one makes way for a new one. A block
    lasts until it is cleared, or for `attacker_timeout` seconds if that is
