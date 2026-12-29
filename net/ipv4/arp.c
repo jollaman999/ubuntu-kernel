@@ -3132,7 +3132,8 @@ static struct arp_gw_net *arp_attacker_net(const struct net_device *dev)
 
 /*
  * Drop entries older than attacker_timeout. Callers hold
- * agn->attacker_lock.
+ * agn->attacker_lock, and give the count returned to
+ * arp_attacker_log_expired() once they have released it.
  */
 static unsigned int __arp_attacker_expire(struct arp_gw_net *agn)
 {
@@ -3157,6 +3158,16 @@ static unsigned int __arp_attacker_expire(struct arp_gw_net *agn)
 	}
 
 	return dropped;
+}
+
+/* Whoever finds the entries timed out logs it, or nobody does. */
+static void arp_attacker_log_expired(const struct net *net,
+				     unsigned int dropped)
+{
+	if (dropped)
+		arp_ns_info(net,
+			    ARP_PROJECT "%s: %u blocked address(es) timed out%s\n",
+			    __func__, dropped, arp_log_tag(net));
 }
 
 /* Callers hold agn->attacker_lock. */
@@ -3190,10 +3201,7 @@ static bool arp_is_attacker(const struct net_device *dev,
 	match = __arp_attacker_find(agn, dev, hwaddr) != NULL;
 	spin_unlock_bh(&agn->attacker_lock);
 
-	if (dropped)
-		arp_ns_info(dev_net(dev),
-			    ARP_PROJECT "%s: %u blocked address(es) timed out%s\n",
-			    __func__, dropped, arp_log_tag(dev_net(dev)));
+	arp_attacker_log_expired(dev_net(dev), dropped);
 
 	return match;
 }
@@ -3204,13 +3212,14 @@ static void arp_set_attacker(const struct net_device *dev,
 	struct arp_gw_net *agn = arp_attacker_net(dev);
 	struct arp_attacker *slot;
 	bool evicted = false;
+	unsigned int dropped;
 	int i;
 
 	if (WARN_ON_ONCE(dev->addr_len > MAX_ADDR_LEN))
 		return;
 
 	spin_lock_bh(&agn->attacker_lock);
-	__arp_attacker_expire(agn);
+	dropped = __arp_attacker_expire(agn);
 
 	slot = __arp_attacker_find(agn, dev, hwaddr);
 	if (!slot) {
@@ -3235,6 +3244,7 @@ static void arp_set_attacker(const struct net_device *dev,
 	slot->timed_from = slot->seen;
 	spin_unlock_bh(&agn->attacker_lock);
 
+	arp_attacker_log_expired(dev_net(dev), dropped);
 	if (evicted)
 		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: all %d slots were taken, dropped the oldest%s\n",
@@ -4922,13 +4932,14 @@ static int arp_attacker_seq_show(struct seq_file *seq, void *v)
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 	struct arp_attacker *slot;
 	struct net_device *dev;
+	unsigned int dropped;
 	int i;
 
 	seq_puts(seq, "Device           HWaddress\n");
 
 	rcu_read_lock();
 	spin_lock_bh(&agn->attacker_lock);
-	__arp_attacker_expire(agn);
+	dropped = __arp_attacker_expire(agn);
 	for (i = 0; i < ARP_ATTACKER_SLOTS; i++) {
 		slot = &agn->attackers[i];
 		if (!slot->addr_len)
@@ -4943,6 +4954,8 @@ static int arp_attacker_seq_show(struct seq_file *seq, void *v)
 	}
 	spin_unlock_bh(&agn->attacker_lock);
 	rcu_read_unlock();
+
+	arp_attacker_log_expired(net, dropped);
 
 	return 0;
 }
@@ -5471,6 +5484,7 @@ static ssize_t detected_attacker_hwaddr_show(struct kobject *kobj,
 	struct arp_sysfs_page pg = { .buf = buf };
 	struct arp_attacker *slot;
 	struct arp_gw_net *agn;
+	unsigned int dropped;
 	struct net *net;
 	int i;
 
@@ -5481,7 +5495,7 @@ static ssize_t detected_attacker_hwaddr_show(struct kobject *kobj,
 	for_each_net(net) {
 		agn = net_generic(net, arp_gw_net_id);
 		spin_lock_bh(&agn->attacker_lock);
-		__arp_attacker_expire(agn);
+		dropped = __arp_attacker_expire(agn);
 		for (i = 0; i < ARP_ATTACKER_SLOTS; i++) {
 			slot = &agn->attackers[i];
 			if (!slot->addr_len)
@@ -5492,6 +5506,7 @@ static ssize_t detected_attacker_hwaddr_show(struct kobject *kobj,
 				       net->ns.inum);
 		}
 		spin_unlock_bh(&agn->attacker_lock);
+		arp_attacker_log_expired(net, dropped);
 	}
 	up_read(&net_rwsem);
 
