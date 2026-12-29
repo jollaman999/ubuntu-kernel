@@ -5055,6 +5055,11 @@ static void arp_gw_cfg_set_all(size_t off, int val,
 }
 
 /*
+ * The files of /sys/kernel/arp_project reach every namespace, and their
+ * mode only asks for uid 0. A container's root can be that without being
+ * allowed to touch the network, so every write, and every read that
+ * lists the namespaces, also asks for CAP_NET_ADMIN over the host.
+ *
  * A flag of /sys/kernel/arp_project: name is the value shown and the one
  * new namespaces start with, field its copy in struct arp_gw_cfg, which
  * a write sets in every namespace, calling hook (or nothing, when NULL)
@@ -5073,6 +5078,9 @@ static ssize_t name##_store(struct kobject *kobj,			\
 {									\
 	bool val;							\
 	int rc;								\
+									\
+	if (!capable(CAP_NET_ADMIN))					\
+		return -EPERM;						\
 									\
 	rc = kstrtobool(buf, &val);					\
 	if (rc)								\
@@ -5165,6 +5173,9 @@ static ssize_t protected_gw_hwaddr_show(struct kobject *kobj,
 	struct net_device *dev;
 	struct net *net;
 
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
+
 	down_read(&net_rwsem);
 	rcu_read_lock();
 	for_each_net(net) {
@@ -5206,6 +5217,9 @@ static ssize_t alt_gw_hwaddr_show(struct kobject *kobj,
 	struct net_device *dev;
 	struct net *net;
 	u8 j;
+
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
 
 	down_read(&net_rwsem);
 	rcu_read_lock();
@@ -5251,6 +5265,9 @@ static ssize_t clear_gw_hwaddr_store(struct kobject *kobj,
 	bool val;
 	int rc;
 
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
+
 	rc = kstrtobool(buf, &val);
 	if (rc)
 		return rc;
@@ -5280,6 +5297,9 @@ static ssize_t attacker_timeout_store(struct kobject *kobj,
 	struct net *net;
 	unsigned int val;
 	int rc;
+
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
 
 	rc = kstrtouint(buf, 10, &val);
 	if (rc)
@@ -5316,6 +5336,9 @@ static ssize_t detected_attacker_hwaddr_show(struct kobject *kobj,
 	struct net *net;
 	int i;
 
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
+
 	down_read(&net_rwsem);
 	for_each_net(net) {
 		agn = net_generic(net, arp_gw_net_id);
@@ -5345,6 +5368,9 @@ static ssize_t clear_attacker_hwaddr_store(struct kobject *kobj,
 {
 	bool val;
 	int rc;
+
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
 
 	rc = kstrtobool(buf, &val);
 	if (rc)
