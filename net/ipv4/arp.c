@@ -3820,7 +3820,10 @@ decided:
  * the entry is held against the record once more, after the update,
  * when whatever moved the protection is either done or still to come;
  * if it is still to come, the verdict probes the new address and its
- * answer moves the table.
+ * answer moves the table. clear_gw_hwaddr in between is the same: it
+ * fails the entry after the record is cleared, so what the packet wrote
+ * is either seen there or dropped here. Both sides go through rec->lock
+ * between their write and their look at the other's, which orders them.
  */
 static void arp_gw_settle_learnt(struct net_device *dev, __be32 gw,
 				 struct neighbour *n)
@@ -4036,6 +4039,9 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 			} else if (!dont_send) {
 				n = neigh_event_ns(tbl, sha, &sip, dev);
 				if (n) {
+					if (gw_settle)	/* arp_project */
+						arp_gw_settle_learnt(dev, sip,
+								     n);
 					arp_send_dst(ARPOP_REPLY, ETH_P_ARP,
 						     sip, dev, tip, sha,
 						     dev->dev_addr, sha,
@@ -4069,6 +4075,9 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 
 				if (!gw_no_learn) {
 					n = neigh_event_ns(tbl, sha, &sip, dev);
+					if (n && gw_settle)
+						arp_gw_settle_learnt(dev, sip,
+								     n);
 					if (n)
 						neigh_release(n);
 				}
