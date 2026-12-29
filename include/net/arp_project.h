@@ -13,7 +13,7 @@
 #include <linux/types.h>
 
 #define ARP_PROJECT		"arp_project: "
-#define ARP_PROJECT_VERSION	"4.3"
+#define ARP_PROJECT_VERSION	"4.4"
 
 struct fib_nh_common;
 struct net;
