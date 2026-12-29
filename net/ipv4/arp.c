@@ -274,6 +274,7 @@ static bool arp_ns_ratelimit(struct ratelimit_state *rs,
 static DEFINE_RATELIMIT_STATE(arp_ns_rs, DEFAULT_RATELIMIT_INTERVAL,
 			      5 * DEFAULT_RATELIMIT_BURST);
 
+/* Whether the line was printed is the value, for one to be logged once. */
 #define arp_ns_printk(net, limit_init, shared, fmt, ...)		\
 ({									\
 	static DEFINE_RATELIMIT_STATE(_init_rs,				\
@@ -284,12 +285,14 @@ static DEFINE_RATELIMIT_STATE(arp_ns_rs, DEFAULT_RATELIMIT_INTERVAL,
 					   DEFAULT_RATELIMIT_INTERVAL,	\
 					   DEFAULT_RATELIMIT_BURST,	\
 					   RATELIMIT_MSG_ON_RELEASE);	\
+	bool _ok = net_eq((net), &init_net) ?				\
+		   (!(limit_init) || __ratelimit(&_init_rs)) :		\
+		   arp_ns_ratelimit(&_ns_rs, shared, __func__,		\
+				    " in other namespaces");		\
 									\
-	if (net_eq((net), &init_net) ?					\
-	    (!(limit_init) || __ratelimit(&_init_rs)) :			\
-	    arp_ns_ratelimit(&_ns_rs, shared, __func__,			\
-			     " in other namespaces"))			\
+	if (_ok)							\
 		printk(fmt, ##__VA_ARGS__);				\
+	_ok;								\
 })
 
 #define arp_ns_info_ratelimited(net, fmt, ...)				\
@@ -1296,6 +1299,14 @@ struct arp_gw_rec {
 
 struct arp_gw_dev {
 	struct list_head	recs;	/* RCU; changed under RTNL only */
+
+	/*
+	 * Under RTNL only: whether the last walk found more gateways than
+	 * ARP_GW_ROUTED_MAX, and whether that has been logged since the
+	 * device last had room for all of them, see arp_gw_no_room().
+	 */
+	bool			full;
+	bool			full_logged;
 };
 
 static bool allow_gw_hwaddr_change;
@@ -2116,11 +2127,23 @@ struct arp_gw_walk {
 
 /*
  * gw gets no record on dev: the device's routed records and the gateways
- * already noted for it fill ARP_GW_ROUTED_MAX.
+ * already noted for it fill ARP_GW_ROUTED_MAX. Every walk finds the same
+ * again for as long as the routes stay, so the device is logged once, and
+ * again only after a walk that had room for all, see arp_gw_sweep(). A
+ * line the rate limit held back does not count: the next walk tries
+ * again, once for each walk however many of the gateways it comes by.
  */
-static void arp_gw_no_room(struct net_device *dev, __be32 gw)
+static void arp_gw_no_room(struct net_device *dev, struct arp_gw_dev *gd,
+			   __be32 gw)
 {
-	arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
+	if (gd->full)
+		return;
+
+	gd->full = true;
+	if (gd->full_logged)
+		return;
+
+	gd->full_logged = arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
 		"%s: %s has more than %d gateways, not protecting %pI4%s\n",
 		__func__, dev->name, ARP_GW_ROUTED_MAX, &gw,
 		arp_log_tag(dev_net(dev)));
@@ -2195,7 +2218,7 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 	 * route changing.
 	 */
 	if (taken >= ARP_GW_ROUTED_MAX) {
-		arp_gw_no_room(dev, gw);
+		arp_gw_no_room(dev, gd, gw);
 		return;
 	}
 
@@ -2274,10 +2297,7 @@ static void arp_gw_make(struct net_device *dev, __be32 gw,
 			seen++;
 
 	if (seen >= ARP_GW_ROUTED_MAX) {
-		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
-			"%s: %s has more than %d gateways, not protecting %pI4%s\n",
-			__func__, dev->name, ARP_GW_ROUTED_MAX, &gw,
-			arp_log_tag(dev_net(dev)));
+		arp_gw_no_room(dev, gd, gw);
 		return;
 	}
 
@@ -2343,7 +2363,7 @@ static void arp_gw_trim(struct net_device *dev, struct arp_gw_walk *walk)
 	while (noted && taken + noted > ARP_GW_ROUTED_MAX) {
 		p = list_last_entry(&walk->pending, struct arp_gw_pending,
 				    list);
-		arp_gw_no_room(dev, p->gw);
+		arp_gw_no_room(dev, gd, p->gw);
 		list_del(&p->list);
 		kfree(p);
 		walk->npending--;
@@ -2494,12 +2514,17 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 
 /*
  * Records no route went through this time stop being consulted, and the
- * oldest of them go once there are too many. Callers hold RTNL.
+ * oldest of them go once there are too many. A walk that saw every
+ * gateway and had room for all of the device's has the next one past
+ * ARP_GW_ROUTED_MAX logged again. Callers hold RTNL.
  */
-static void arp_gw_sweep(struct arp_gw_dev *gd)
+static void arp_gw_sweep(struct arp_gw_dev *gd, bool all_seen)
 {
 	struct arp_gw_rec *rec, *oldest;
 	unsigned int unrouted = 0;
+
+	if (all_seen && !gd->full)
+		gd->full_logged = false;
 
 	list_for_each_entry(rec, &gd->recs, list) {
 		if (!rec->seen && rec->routed) {
@@ -2540,11 +2565,13 @@ static void arp_gw_sync_net(struct net *net)
 
 	for_each_netdev(net, dev) {
 		gd = arp_gw_dev_rtnl(dev);
-		if (gd)
-			list_for_each_entry(rec, &gd->recs, list) {
-				rec->seen = false;
-				rec->nexthops = 0;
-			}
+		if (!gd)
+			continue;
+		gd->full = false;
+		list_for_each_entry(rec, &gd->recs, list) {
+			rec->seen = false;
+			rec->nexthops = 0;
+		}
 	}
 
 	for_each_netdev(net, dev) {
@@ -2576,7 +2603,7 @@ static void arp_gw_sync_net(struct net *net)
 	for_each_netdev(net, dev) {
 		gd = arp_gw_dev_rtnl(dev);
 		if (gd)
-			arp_gw_sweep(gd);
+			arp_gw_sweep(gd, !walk.nomem && !walk.incomplete);
 	}
 }
 
