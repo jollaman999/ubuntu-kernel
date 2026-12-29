@@ -2107,7 +2107,6 @@ static void arp_gw_net_recheck(struct net *net)
  * until every record still routed has been counted, see arp_gw_mark().
  */
 struct arp_gw_pending {
-	struct list_head	list;
 	struct net_device	*dev;
 	__be32			gw;
 	unsigned int		nexthops;	/* seen so far */
@@ -2121,14 +2120,78 @@ struct arp_gw_pending {
  */
 #define ARP_GW_PENDING_MAX	256
 
+/*
+ * The gateways noted by the walk that is running. There is only ever one,
+ * since it holds RTNL, so nothing has to be allocated for a note. They
+ * are looked through for every nexthop without a record, so they are kept
+ * small and together.
+ */
+static struct arp_gw_pending arp_gw_pending[ARP_GW_PENDING_MAX];
+
 struct arp_gw_walk {
-	struct list_head	pending;
-	unsigned int		npending;
+	/* Of the walk that is running, cleared when it starts. */
+	unsigned int		npending;	/* used of arp_gw_pending[] */
 	bool			incomplete;	/* a gateway left for later */
 	struct net_device	*left_dev;	/* the first one left */
 	__be32			left_gw;
-	bool			nomem;		/* no memory for a note */
+	unsigned int		want;		/* gateways without memory */
+
+	/* Kept from one walk to the next, see arp_gw_spare_fill(). */
+	struct list_head	spare;		/* unused records */
+	bool			filled;		/* spare ones were asked for */
+	bool			dry;		/* and not all were to be had */
 };
+
+/*
+ * A record is charged to the memory cgroup of whoever made the namespace.
+ * With that cgroup at its limit a charge that may wait reclaims over and
+ * over, and past memory.high it is put to sleep for up to two seconds.
+ * The walk holds RTNL, so waiting there would have every namespace, the
+ * host's included, wait for the memory of one container. The walk
+ * therefore only takes what is to be had at once, and counts the gateways
+ * it had no memory for in want. That many are allocated here, without
+ * RTNL, and the routes are walked once more, see arp_gw_sync_work(). A
+ * container at its limit mostly holds page cache that can be reclaimed,
+ * so this is usually all it takes.
+ *
+ * With nothing left to reclaim it gives up rather than have a process of
+ * the container killed for a record. The work is run again until there
+ * is memory, and would have another one killed each time.
+ */
+static void arp_gw_spare_fill(struct arp_gw_walk *walk)
+{
+	struct arp_gw_rec *rec;
+	unsigned int i;
+
+	walk->filled = true;
+	for (i = 0; i < walk->want; i++) {
+		rec = kzalloc_obj(*rec, GFP_KERNEL_ACCOUNT |
+					__GFP_RETRY_MAYFAIL | __GFP_NOWARN);
+		if (!rec) {
+			walk->dry = true;
+			return;
+		}
+		list_add(&rec->list, &walk->spare);
+	}
+}
+
+/* An empty record without waiting for memory. Callers hold RTNL. */
+static struct arp_gw_rec *arp_gw_rec_get(struct arp_gw_walk *walk)
+{
+	struct arp_gw_rec *rec;
+
+	rec = list_first_entry_or_null(&walk->spare, struct arp_gw_rec, list);
+	if (rec) {
+		list_del(&rec->list);
+		return rec;
+	}
+
+	/* It failed for another gateway of this walk already. */
+	if (walk->want)
+		return NULL;
+
+	return kzalloc_obj(*rec, GFP_NOWAIT | __GFP_ACCOUNT);
+}
 
 /*
  * gw gets no record on dev: the device's routed records and the gateways
@@ -2190,6 +2253,7 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 	struct arp_gw_pending *p;
 	struct arp_gw_rec *rec;
 	unsigned int taken = 0;
+	unsigned int i;
 
 	if (!gd)
 		return;
@@ -2212,7 +2276,8 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 		return;
 	}
 
-	list_for_each_entry(p, &walk->pending, list) {
+	for (i = 0; i < walk->npending; i++) {
+		p = &arp_gw_pending[i];
 		if (p->dev != dev)
 			continue;
 		if (p->gw == gw) {
@@ -2244,19 +2309,10 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 		return;
 	}
 
-	p = kmalloc(sizeof(*p), GFP_KERNEL_ACCOUNT);
-	if (!p) {
-		/* Every further nexthop may fail here too, one line is enough. */
-		if (!walk->nomem)
-			arp_gw_no_memory(dev, gw);
-		walk->nomem = true;
-		return;
-	}
+	p = &arp_gw_pending[walk->npending++];
 	p->dev = dev;
 	p->gw = gw;
 	p->nexthops = 1;
-	list_add_tail(&p->list, &walk->pending);
-	walk->npending++;
 }
 
 /*
@@ -2299,18 +2355,20 @@ static void arp_gw_note_asked(struct net_device *dev, struct arp_gw_rec *rec)
 
 /*
  * Make the record of a gateway the walk found without one, unless the
- * device already has ARP_GW_ROUTED_MAX gateways routed. Callers hold
- * RTNL.
+ * device already has ARP_GW_ROUTED_MAX gateways routed. Returns whether
+ * it was made. Callers hold RTNL.
  */
-static void arp_gw_make(struct net_device *dev, __be32 gw,
-			unsigned int nexthops)
+static bool arp_gw_make(const struct arp_gw_pending *p,
+			struct arp_gw_walk *walk)
 {
-	struct arp_gw_dev *gd = arp_gw_dev_rtnl(dev);
+	struct arp_gw_dev *gd = arp_gw_dev_rtnl(p->dev);
+	struct net_device *dev = p->dev;
 	struct arp_gw_rec *rec;
 	unsigned int seen = 0;
+	__be32 gw = p->gw;
 
 	if (!gd)
-		return;
+		return false;
 
 	list_for_each_entry(rec, &gd->recs, list)
 		if (rec->seen)
@@ -2318,20 +2376,24 @@ static void arp_gw_make(struct net_device *dev, __be32 gw,
 
 	if (seen >= ARP_GW_ROUTED_MAX) {
 		arp_gw_no_room(dev, gd, gw);
-		return;
+		return false;
 	}
 
-	/* Charged to the namespace's memory cgroup, see arp_gw_sync_work(). */
-	rec = kzalloc(sizeof(*rec), GFP_KERNEL_ACCOUNT);
+	rec = arp_gw_rec_get(walk);
 	if (!rec) {
-		arp_gw_no_memory(dev, gw);
-		arp_gw_sync_later(net_generic(dev_net(dev), arp_gw_net_id));
-		return;
+		/*
+		 * Not worth a line when it only takes asking again where
+		 * that may wait, and one is enough for all that fail.
+		 */
+		if (walk->dry && !walk->want)
+			arp_gw_no_memory(dev, gw);
+		walk->want++;
+		return false;
 	}
 
 	spin_lock_init(&rec->lock);
 	rec->gw = gw;
-	rec->nexthops = nexthops;
+	rec->nexthops = p->nexthops;
 	rec->seen = true;
 	rec->routed = true;
 	list_add_tail_rcu(&rec->list, &gd->recs);
@@ -2345,23 +2407,22 @@ static void arp_gw_make(struct net_device *dev, __be32 gw,
 	 * was there can still write it, see arp_gw_settle_late().
 	 */
 	arp_gw_fail_entry(dev, gw);
+	return true;
 }
 
 /*
  * The routes of dev have all been marked but for "ip nexthop" objects,
  * so its records counted now are all but final. The gateways noted for
- * dev during its walk are the last ones on the list; those past the
- * room the records leave are let go here instead of after the walk,
- * so that they do not keep the gateways of the devices after dev out
- * of the walk. The newest routes come first on a device's list, so
- * without this a device already at ARP_GW_ROUTED_MAX would have the
- * gateways of its newest routes noted ahead of the records of its
- * older ones. Callers hold RTNL.
+ * dev during its walk are the last ones noted; those past the room the
+ * records leave are let go here instead of after the walk, so that they
+ * do not keep the gateways of the devices after dev out of the walk. The
+ * newest routes come first on a device's list, so without this a device
+ * already at ARP_GW_ROUTED_MAX would have the gateways of its newest
+ * routes noted ahead of the records of its older ones. Callers hold RTNL.
  */
 static void arp_gw_trim(struct net_device *dev, struct arp_gw_walk *walk)
 {
 	struct arp_gw_dev *gd = arp_gw_dev_rtnl(dev);
-	struct arp_gw_pending *p;
 	struct arp_gw_rec *rec;
 	unsigned int taken = 0, noted = 0;
 
@@ -2372,37 +2433,15 @@ static void arp_gw_trim(struct net_device *dev, struct arp_gw_walk *walk)
 		if (rec->seen)
 			taken++;
 
-	list_for_each_entry_reverse(p, &walk->pending, list) {
-		if (p->dev != dev)
-			break;
+	while (noted < walk->npending &&
+	       arp_gw_pending[walk->npending - noted - 1].dev == dev)
 		noted++;
-	}
 
 	while (noted && taken + noted > ARP_GW_ROUTED_MAX) {
-		p = list_last_entry(&walk->pending, struct arp_gw_pending,
-				    list);
-		arp_gw_no_room(dev, gd, p->gw);
-		list_del(&p->list);
-		kfree(p);
 		walk->npending--;
 		noted--;
+		arp_gw_no_room(dev, gd, arp_gw_pending[walk->npending].gw);
 	}
-}
-
-/* Has dev a record of gw? Callers hold RTNL. */
-static bool arp_gw_has_rec(struct net_device *dev, __be32 gw)
-{
-	struct arp_gw_dev *gd = arp_gw_dev_rtnl(dev);
-	struct arp_gw_rec *rec;
-
-	if (!gd)
-		return false;
-
-	list_for_each_entry(rec, &gd->recs, list)
-		if (rec->gw == gw)
-			return true;
-
-	return false;
 }
 
 /* Gateways of the nexthops made with "ip nexthop". Callers hold RTNL. */
@@ -2588,19 +2627,20 @@ static void arp_gw_stuck(struct net *net, const struct arp_gw_walk *walk)
 		walk->left_dev->name, arp_log_tag(net));
 }
 
-static void arp_gw_sync_net(struct net *net)
+static void arp_gw_sync_net(struct net *net, struct arp_gw_walk *walk)
 {
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
-	struct arp_gw_walk walk = {
-		.pending = LIST_HEAD_INIT(walk.pending),
-	};
-	struct arp_gw_pending *p, *tmp;
 	struct net_device *dev;
 	struct arp_gw_dev *gd;
 	struct arp_gw_rec *rec;
 	bool made = false;
+	unsigned int i;
 
 	ASSERT_RTNL();
+
+	walk->npending = 0;
+	walk->incomplete = false;
+	walk->want = 0;
 
 	for_each_netdev(net, dev) {
 		gd = arp_gw_dev_rtnl(dev);
@@ -2614,39 +2654,37 @@ static void arp_gw_sync_net(struct net *net)
 	}
 
 	for_each_netdev(net, dev) {
-		ip_fib_for_each_gw(dev, arp_gw_mark, &walk);
-		arp_gw_trim(dev, &walk);
+		ip_fib_for_each_gw(dev, arp_gw_mark, walk);
+		arp_gw_trim(dev, walk);
 	}
-	arp_gw_mark_nexthops(net, &walk);
+	arp_gw_mark_nexthops(net, walk);
 
-	list_for_each_entry_safe(p, tmp, &walk.pending, list) {
-		arp_gw_make(p->dev, p->gw, p->nexthops);
-		if (arp_gw_has_rec(p->dev, p->gw))
+	for (i = 0; i < walk->npending; i++)
+		if (arp_gw_make(&arp_gw_pending[i], walk))
 			made = true;
-		list_del(&p->list);
-		kfree(p);
-	}
 
 	/*
-	 * Short of memory for a note, or past ARP_GW_PENDING_MAX new
-	 * gateways in one walk, the rest are taken by another walk. A
-	 * full walk that made no record at all would only come out the
-	 * same again, the routes being what they were: what it noted was
-	 * all refused, which a device's routes through "ip nexthop"
-	 * objects can still bring about, see arp_gw_trim(). The next
-	 * route change tries again instead.
+	 * Short of memory for a record, or past ARP_GW_PENDING_MAX new
+	 * gateways in one walk, the rest are taken by another walk. The
+	 * first walk short of memory is followed by one right away, see
+	 * arp_gw_sync_work(), and only when that is short as well does the
+	 * next wait. A full walk that made no record at all would only come
+	 * out the same again, the routes being what they were: what it
+	 * noted was all refused, which a device's routes through
+	 * "ip nexthop" objects can still bring about, see arp_gw_trim().
+	 * The next route change tries again instead.
 	 */
-	if (walk.nomem || (walk.incomplete && made))
+	if (walk->want ? walk->filled : walk->incomplete && made)
 		arp_gw_sync_later(agn);
-	else if (walk.incomplete)
-		arp_gw_stuck(net, &walk);
-	if (!walk.incomplete || made)
+	else if (walk->incomplete && !walk->want)
+		arp_gw_stuck(net, walk);
+	if (!walk->incomplete || made)
 		agn->stuck_logged = false;
 
 	for_each_netdev(net, dev) {
 		gd = arp_gw_dev_rtnl(dev);
 		if (gd)
-			arp_gw_sweep(gd, !walk.nomem && !walk.incomplete);
+			arp_gw_sweep(gd, !walk->want && !walk->incomplete);
 	}
 }
 
@@ -2718,23 +2756,41 @@ static void arp_gw_settle_late(struct net *net)
 	rcu_read_unlock();
 }
 
+/* Walk the routes of the namespace once and bring its records in line. */
+static void arp_gw_walk_routes(struct arp_gw_net *agn,
+			       struct arp_gw_walk *walk)
+{
+	rtnl_lock();
+	WRITE_ONCE(agn->synced_at, arp_stamp());
+	arp_gw_sync_net(agn->net, walk);
+	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
+		arp_gw_recheck_net(agn->net);
+	rtnl_unlock();
+
+	if (test_and_clear_bit(ARP_GW_NET_UNSETTLED, &agn->flags))
+		arp_gw_settle_late(agn->net);
+}
+
 static void arp_gw_sync_work(struct work_struct *work)
 {
 	struct arp_gw_net *agn = container_of(to_delayed_work(work),
 					      struct arp_gw_net, sync_work);
+	struct arp_gw_walk walk = {
+		.spare = LIST_HEAD_INIT(walk.spare),
+	};
+	struct arp_gw_rec *rec, *tmp;
 	struct mem_cgroup *old_memcg;
 
 	old_memcg = set_active_memcg(agn->memcg);
-	rtnl_lock();
-	WRITE_ONCE(agn->synced_at, arp_stamp());
-	arp_gw_sync_net(agn->net);
-	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
-		arp_gw_recheck_net(agn->net);
-	rtnl_unlock();
+	arp_gw_walk_routes(agn, &walk);
+	if (walk.want) {
+		arp_gw_spare_fill(&walk);
+		arp_gw_walk_routes(agn, &walk);
+	}
 	set_active_memcg(old_memcg);
 
-	if (test_and_clear_bit(ARP_GW_NET_UNSETTLED, &agn->flags))
-		arp_gw_settle_late(agn->net);
+	list_for_each_entry_safe(rec, tmp, &walk.spare, list)
+		kfree(rec);
 }
 
 static int arp_gw_nexthop_event(struct notifier_block *nb,
