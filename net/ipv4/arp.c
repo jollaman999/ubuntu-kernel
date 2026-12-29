@@ -1184,6 +1184,20 @@ struct arp_gw_rec {
 	unsigned long	asked_at;
 
 	/*
+	 * The link is being asked for the gateway's extern_valid entry, see
+	 * arp_gw_ask_link(): the address the entry holds, when the last of
+	 * the asks requests in a row went out, and whether the log has been
+	 * told that they go unanswered. Under the lock. Not in the group
+	 * below, so that writing clear_gw_hwaddr over and over does not
+	 * send a request for each time.
+	 */
+	bool		asking;
+	bool		ask_told;
+	u8		asks;
+	unsigned long	ask_at;
+	unsigned char	ask_hwaddr[MAX_ADDR_LEN];
+
+	/*
 	 * Everything else the record knows about a gateway, grouped so that
 	 * __arp_gw_reset() can clear it in one go without reaching the
 	 * lock. The members are still named directly.
@@ -1710,30 +1724,8 @@ static bool arp_gw_entry_kept(const struct neighbour *n, u16 state)
 	       (READ_ONCE(n->flags) & NTF_EXT_VALIDATED);
 }
 
-static bool arp_gw_probe(struct net_device *dev, __be32 gw,
-			 const unsigned char *target_ha);
-
-/*
- * Ask the whole link who a gateway is, for an extern_valid entry that is
- * not to be failed but may not hold the gateway's address: the kernel
- * lets any packet from the gateway's address move such an entry, and
- * nothing judged those while the gateway was unguarded. Left at that, the
- * refresh of the entry only asks the address it holds, whose answer
- * would be learnt as the gateway's. When nobody answers, the entry stays
- * as the control plane may well have meant it.
- */
-static void arp_gw_ask_link(struct net_device *dev, __be32 gw)
-{
-	if (!ARP_CFG(dev_net(dev), enable))
-		return;
-
-	rcu_read_lock();
-	if (arp_gw_find(dev, gw)) {
-		arp_gw_asked(dev, gw, NULL);
-		arp_gw_probe(dev, gw, NULL);
-	}
-	rcu_read_unlock();
-}
+static void arp_gw_ask_link(struct net_device *dev, __be32 gw,
+			    const unsigned char *hwaddr);
 
 /*
  * Fail the ARP entry of a gateway that has nothing protected, because
@@ -1764,7 +1756,7 @@ static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 		goto out;
 
 	if (arp_gw_entry_kept(n, state)) {
-		arp_gw_ask_link(dev, gw);
+		arp_gw_ask_link(dev, gw, ha);
 	} else if (!neigh_update(n, NULL, NUD_FAILED,
 				 NEIGH_UPDATE_F_OVERRIDE, 0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
@@ -2400,6 +2392,20 @@ static void arp_gw_mark_nexthops(struct net *net, void *arg)
 }
 
 /*
+ * Whether hwaddr is one the gateway's entry may hold: the protected
+ * address or an accepted further port. Callers hold rec->lock.
+ */
+static bool __arp_gw_entry_right(const struct arp_gw_rec *rec,
+				 const struct net_device *dev,
+				 const unsigned char *hwaddr)
+{
+	return rec->protected &&
+	       (rec->addr_len != dev->addr_len ||
+		!memcmp(rec->protected_hwaddr, hwaddr, dev->addr_len) ||
+		__arp_gw_alt_match(rec, hwaddr, dev->addr_len));
+}
+
+/*
  * Fail the gateway's ARP entry n if it holds neither the protected
  * address nor an accepted further port, and always when nothing is
  * protected yet: that entry was written while nothing judged the
@@ -2432,10 +2438,7 @@ static bool arp_gw_settle_entry(struct net_device *dev,
 	spin_lock_bh(&rec->lock);
 	have = rec->protected;
 	memcpy(protected, rec->protected_hwaddr, dev->addr_len);
-	keep = have &&
-	       (rec->addr_len != dev->addr_len ||
-		!memcmp(rec->protected_hwaddr, ha, dev->addr_len) ||
-		__arp_gw_alt_match(rec, ha, dev->addr_len));
+	keep = __arp_gw_entry_right(rec, dev, ha);
 	spin_unlock_bh(&rec->lock);
 
 	if (keep)
@@ -2443,7 +2446,7 @@ static bool arp_gw_settle_entry(struct net_device *dev,
 
 	if (arp_gw_entry_kept(n, state)) {
 		if (!heard)
-			arp_gw_ask_link(dev, rec->gw);
+			arp_gw_ask_link(dev, rec->gw, ha);
 		else if (have)
 			neigh_update(n, protected, NUD_STALE,
 				     NEIGH_UPDATE_F_OVERRIDE, 0);
@@ -3612,7 +3615,7 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 	 * extern_valid entry neigh_update() would fail, so that one is not
 	 * handed to it. Its refresh only ever asks the address it holds,
 	 * and it would stay on the blocked one for good, so the link is
-	 * asked for it, and the gateway's answer moves it.
+	 * asked for as long as it does, and the gateway's answer moves it.
 	 */
 	if (!arp_gw_entry_kept(n, READ_ONCE(n->nud_state)) &&
 	    !neigh_update(n, hwaddr, NUD_FAILED,
@@ -3636,7 +3639,7 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 			"static" : "extern_valid",
 			dev->name, &gw, arp_log_tag(dev_net(dev)));
 		if (!(READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP)))
-			arp_gw_ask_link(dev, gw);
+			arp_gw_ask_link(dev, gw, hwaddr);
 	}
 
 out:
@@ -3884,10 +3887,175 @@ static bool arp_gw_verify_step(struct net_device *dev,
 /*
  * arp_project
  *
+ * An extern_valid entry of a gateway is not to be failed, but it may not
+ * hold the gateway's address: the kernel lets any packet from the
+ * gateway's address move such an entry, and nothing judged those while
+ * the gateway was unguarded, or the claimant it holds has just been
+ * blocked. Left at that, the refresh of the entry only asks the address
+ * it holds, whose answer would be dropped or, with nothing protected, be
+ * learnt as the gateway's. So the whole link is asked, and the gateway's
+ * answer moves the entry.
+ *
+ * One request can go unanswered, and the host would then send to that
+ * address for good, so the link is asked again until the entry is right:
+ * ARP_GW_ASK_GAP after the first request, twice as long after each of the
+ * next ones, up to ARP_GW_ASK_GAP_MAX, which is as long as a gateway that
+ * is back can go unnoticed. verify_work does that on time. Doing it as
+ * the blocked address answers a refresh would leave it to the attacker,
+ * who need not answer.
+ *
+ * It ends when the entry holds another address, whoever wrote it, or is
+ * gone, permanent or noarp, when the address it holds is taken as the
+ * gateway's, and when the gateway is not guarded any more. A block that
+ * ends does not end it while another address is protected: whoever has
+ * the address is judged again on its next packet, but that only refuses
+ * the packet and leaves the entry where it is. With nothing protected and
+ * the address not blocked, or no longer, the entry may well be what the
+ * control plane meant, for a gateway that does not answer such requests,
+ * so that ends after ARP_GW_ASK_TRIES. The others go on, and say so in
+ * the log once.
+ */
+#define ARP_GW_ASK_GAP		HZ
+#define ARP_GW_ASK_GAP_MAX	(8 * HZ)
+#define ARP_GW_ASK_TRIES	4
+
+/* How long after the last of asks requests in a row the next one is due. */
+static unsigned long arp_gw_ask_gap(unsigned int asks)
+{
+	if (asks > ARP_GW_ASK_TRIES)
+		return ARP_GW_ASK_GAP_MAX;
+
+	return min_t(unsigned long, ARP_GW_ASK_GAP << (asks - 1),
+		     ARP_GW_ASK_GAP_MAX);
+}
+
+/* Callers hold rcu_read_lock(). */
+static void arp_gw_ask_send(struct net_device *dev, __be32 gw)
+{
+	arp_gw_asked(dev, gw, NULL);
+	arp_gw_probe(dev, gw, NULL);
+}
+
+/*
+ * Start asking the link who the gateway is, for its extern_valid entry
+ * holding hwaddr. However often this is called, the requests for a
+ * gateway are never less than ARP_GW_ASK_GAP apart.
+ */
+static void arp_gw_ask_link(struct net_device *dev, __be32 gw,
+			    const unsigned char *hwaddr)
+{
+	struct arp_gw_rec *rec;
+	unsigned long next;
+	bool due;
+
+	if (!ARP_CFG(dev_net(dev), enable))
+		return;
+
+	rcu_read_lock();
+	rec = arp_gw_find(dev, gw);
+	if (!rec)
+		goto out;
+
+	spin_lock_bh(&rec->lock);
+	if (!rec->asking || memcmp(rec->ask_hwaddr, hwaddr, dev->addr_len)) {
+		memcpy(rec->ask_hwaddr, hwaddr, dev->addr_len);
+		rec->ask_told = false;
+		WRITE_ONCE(rec->asking, true);
+	}
+	due = !arp_within(rec->ask_at, ARP_GW_ASK_GAP);
+	/* One that went out within ARP_GW_ASK_GAP stands for the first. */
+	rec->asks = 1;
+	if (due)
+		rec->ask_at = arp_stamp();
+	next = arp_after(rec->ask_at, ARP_GW_ASK_GAP);
+	spin_unlock_bh(&rec->lock);
+
+	if (due)
+		arp_gw_ask_send(dev, gw);
+	arp_gw_verify_arm(net_generic(dev_net(dev), arp_gw_net_id), next);
+out:
+	rcu_read_unlock();
+}
+
+/*
+ * What is due on a record the link is being asked for. Returns whether
+ * it is to be asked again, and when in *next. Called by the verify work
+ * under rcu_read_lock().
+ */
+static bool arp_gw_ask_step(struct net_device *dev, struct arp_gw_rec *rec,
+			    unsigned long *next)
+{
+	unsigned char ha[MAX_ADDR_LEN];
+	bool tell = false, due = false;
+	bool on = false;
+	struct neighbour *n;
+	u16 state;
+
+	if (!READ_ONCE(rec->asking))
+		return false;
+
+	/*
+	 * The entry is looked up and read under the lock. arp_gw_ask_link()
+	 * starts under it for an entry that is in the table by then, so what
+	 * is found here is that one or a later one, and a start is not ended
+	 * for an entry that was there before.
+	 */
+	spin_lock_bh(&rec->lock);
+	n = ipv4_neigh_lookup(dev, &rec->gw);
+	if (!n || !READ_ONCE(rec->routed) || !ARP_CFG(dev_net(dev), enable))
+		goto out;
+
+	neigh_ha_snapshot(ha, n, dev);
+	state = READ_ONCE(n->nud_state);
+	if (!(state & NUD_VALID) || (state & (NUD_PERMANENT | NUD_NOARP)) ||
+	    !arp_gw_entry_kept(n, state) ||
+	    memcmp(ha, rec->ask_hwaddr, dev->addr_len) ||
+	    __arp_gw_entry_right(rec, dev, ha))
+		goto out;
+
+	due = !arp_within(rec->ask_at, arp_gw_ask_gap(rec->asks));
+	if (due) {
+		if (rec->asks >= ARP_GW_ASK_TRIES) {
+			if (!rec->protected && !arp_is_attacker(dev, ha)) {
+				due = false;
+				goto out;
+			}
+			tell = !rec->ask_told;
+			rec->ask_told = true;
+		}
+		rec->ask_at = arp_stamp();
+		if (rec->asks <= ARP_GW_ASK_TRIES)
+			rec->asks++;
+	}
+	*next = arp_after(rec->ask_at, arp_gw_ask_gap(rec->asks));
+	on = true;
+out:
+	if (!on)
+		WRITE_ONCE(rec->asking, false);
+	spin_unlock_bh(&rec->lock);
+	if (n)
+		neigh_release(n);
+
+	if (due)
+		arp_gw_ask_send(dev, rec->gw);
+	if (tell)
+		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
+			"%s: gateway entry still holds %*phC, the gateway does not answer, asking on"
+			ARP_GW_WHERE "\n",
+			__func__, dev->addr_len, ha,
+			dev->name, &rec->gw, arp_log_tag(dev_net(dev)));
+
+	return on;
+}
+
+/*
+ * arp_project
+ *
  * Runs every open verification of the namespace on time: the rounds
  * after the first, and the verdict. Armed by arp_gw_claim() when it
  * opens a verification, and by itself for as long as one stays open;
- * with nothing open it does not run at all.
+ * with nothing open it does not run at all. It also asks the link again
+ * for the entries arp_gw_ask_link() was called for.
  *
  * Everything here, the probes and what a verdict calls for included,
  * runs under rcu_read_lock(), which is what keeps the devices and the
@@ -3913,11 +4081,16 @@ static void arp_gw_verify_work(struct work_struct *work)
 			continue;
 
 		list_for_each_entry_rcu(rec, &gd->recs, list) {
-			if (!arp_gw_verify_step(dev, rec, &when))
-				continue;
-			if (!open || time_before(when, next))
-				next = when;
-			open = true;
+			if (arp_gw_verify_step(dev, rec, &when)) {
+				if (!open || time_before(when, next))
+					next = when;
+				open = true;
+			}
+			if (arp_gw_ask_step(dev, rec, &when)) {
+				if (!open || time_before(when, next))
+					next = when;
+				open = true;
+			}
 		}
 	}
 	rcu_read_unlock();
