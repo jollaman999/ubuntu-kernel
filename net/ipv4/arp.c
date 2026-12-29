@@ -1930,7 +1930,10 @@ void arp_gw_routes_changed(struct net *net)
  *
  * Nothing judged the gateways' packets while it was off either, so
  * the sync also fails every gateway entry that was moved away from the
- * protected address meanwhile, see arp_gw_recheck_entry().
+ * protected address meanwhile, see arp_gw_recheck_entry(). The same goes
+ * for ignore_gw_update_by_request and _by_reply: while one is off the
+ * packets are judged, but what is refused reaches the table all the same,
+ * see arp_gw_ignore_changed().
  *
  * Right away is still no sooner than ARP_GW_SYNC_GAP after the last
  * walk, as for a route change: whoever runs the namespace could
@@ -2259,11 +2262,12 @@ static bool arp_gw_settle_entry(struct net_device *dev,
 
 /*
  * Settle the gateway's entry where the gateway was unguarded for a
- * while: its route was away, or arp_project_enable was off, and in that
- * time any request or reply from the gateway's address could move the
- * entry. Without this the entry stays where the claimant put it once
- * protection is back, since nothing judges an entry, only the packets
- * that would change it. Callers hold RTNL or rcu_read_lock().
+ * while: its route was away, or arp_project_enable or one of
+ * ignore_gw_update_by_* was off, and in that time a request or reply from
+ * the gateway's address could move the entry. Without this the entry
+ * stays where the claimant put it once protection is back, since nothing
+ * judges an entry, only the packets that would change it. Callers hold
+ * RTNL or rcu_read_lock().
  */
 static void arp_gw_recheck_entry(struct net_device *dev,
 				 struct arp_gw_rec *rec)
@@ -2394,8 +2398,9 @@ static void arp_gw_recheck_net(struct net *net)
 /*
  * Settle once more the entries of the gateways the sync just brought
  * under protection. A packet that found no record in arp_gw_check(), or
- * found arp_project_enable off, goes on to the table unjudged. It can get
- * there after the record is out and the entry was settled, and the entry
+ * found arp_project_enable off, goes on to the table unjudged, and one
+ * that was refused with ignore_gw_update_by_* off goes on as well. It can
+ * get there after the record is out and the entry was settled, and the entry
  * then holds whatever that packet claimed, with nothing left to look at it
  * again: the host sends the gateway's traffic there, and with nothing
  * protected yet it learns the address as the gateway's when it refreshes
@@ -5188,6 +5193,16 @@ static void arp_gw_enable_changed(struct net *net, int val)
 		arp_gw_net_recheck(net);
 }
 
+/*
+ * With arp_project_enable off nothing keeps the table from moving again,
+ * and turning that on does the recheck.
+ */
+static void arp_gw_ignore_changed(struct net *net, int val)
+{
+	if (val && ARP_CFG(net, enable))
+		arp_gw_net_recheck(net);
+}
+
 static void arp_gw_allow_multi_changed(struct net *net, int val)
 {
 	if (!val)
@@ -5279,8 +5294,10 @@ static struct kobj_attribute name##_attr = __ATTR_RW(name)
 
 ARP_PROJECT_FLAG_ATTR_HOOK(arp_project_enable, enable, arp_gw_enable_changed);
 ARP_PROJECT_FLAG_ATTR(print_arp_info, print_info);
-ARP_PROJECT_FLAG_ATTR(ignore_gw_update_by_request, ignore_by_request);
-ARP_PROJECT_FLAG_ATTR(ignore_gw_update_by_reply, ignore_by_reply);
+ARP_PROJECT_FLAG_ATTR_HOOK(ignore_gw_update_by_request, ignore_by_request,
+			   arp_gw_ignore_changed);
+ARP_PROJECT_FLAG_ATTR_HOOK(ignore_gw_update_by_reply, ignore_by_reply,
+			   arp_gw_ignore_changed);
 ARP_PROJECT_FLAG_ATTR(ignore_proxy_arp, ignore_proxy);
 ARP_PROJECT_FLAG_ATTR(ignore_gw_redirect, ignore_redirect);
 
@@ -5608,6 +5625,9 @@ static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 			    agn->net->ns.inum);
 		if (field == &agn->cfg.enable)
 			arp_gw_enable_changed(agn->net, val);
+		else if (field == &agn->cfg.ignore_by_request ||
+			 field == &agn->cfg.ignore_by_reply)
+			arp_gw_ignore_changed(agn->net, val);
 		else if (field == &agn->cfg.allow_multi)
 			arp_gw_allow_multi_changed(agn->net, val);
 	}
