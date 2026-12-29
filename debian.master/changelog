@@ -1,3 +1,25 @@
+linux (7.4.0-14.14) stonking; urgency=medium
+
+  * arp_project 4.4
+    - A gateway's ARP entry is settled again once no unjudged packet is
+      left, when ignore_gw_update_by_* goes back on, and never while
+      arp_project_enable is off
+    - The link is asked again for an extern_valid gateway entry that is not
+      the gateway's, until the gateway answers
+    - A route that goes and comes back between two walks is noticed, and a
+      refused address is judged again after that
+    - Route walks do not wait for memory with RTNL held and are spaced out
+      by how long they take in a namespace other than the host's
+    - Writing /sys/kernel/arp_project and net.ipv4.arp_project.* takes
+      CAP_NET_ADMIN, and so does reading the address lists in the former
+    - What other namespaces log cannot use up the lines of the host's
+  * Mainline fix picked on top of v7.4:
+    ipv4: route: do not allocate unreachable dst for non-IP packets
+  * From stonking master-next (Ubuntu-7.3.0-28.28):
+    ASoC: fsl_sai: Check regmap_read() return value in ISR (LP: #2194008)
+
+ -- jollaman999 <admin@jollaman999.com>  Wed, 30 Dec 2026 01:42:47 +0900
+
 linux (7.4.0-13.13) stonking; urgency=medium
 
   * Upstream v7.4, merged in as a merge commit over linux-unstable
