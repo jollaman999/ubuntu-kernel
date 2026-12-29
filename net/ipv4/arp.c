@@ -1897,6 +1897,9 @@ struct arp_gw_net {
 	/* When the last walk of the routes started, see ARP_GW_SYNC_GAP. */
 	unsigned long		synced_at;
 
+	/* That walks leave gateways out has been logged, see arp_gw_stuck(). */
+	bool			stuck_logged;
+
 	/* The namespace's settings, see struct arp_gw_cfg. */
 	struct arp_gw_cfg	cfg;
 	struct ctl_table_header	*sysctl_hdr;
@@ -2122,6 +2125,8 @@ struct arp_gw_walk {
 	struct list_head	pending;
 	unsigned int		npending;
 	bool			incomplete;	/* a gateway left for later */
+	struct net_device	*left_dev;	/* the first one left */
+	__be32			left_gw;
 	bool			nomem;		/* no memory for a note */
 };
 
@@ -2231,7 +2236,11 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 	}
 
 	if (walk->npending >= ARP_GW_PENDING_MAX) {
-		walk->incomplete = true;
+		if (!walk->incomplete) {
+			walk->incomplete = true;
+			walk->left_dev = dev;
+			walk->left_gw = gw;
+		}
 		return;
 	}
 
@@ -2559,8 +2568,29 @@ static void arp_gw_sweep(struct arp_gw_dev *gd, bool all_seen)
 	}
 }
 
+/*
+ * The walk noted ARP_GW_PENDING_MAX new gateways, none of which got a
+ * record, and left out the ones after them, which nothing looks at again
+ * before a route changes. Logged once, and again only after a walk that
+ * left none out or made some record, or when the rate limit held the line
+ * back. Callers hold RTNL.
+ */
+static void arp_gw_stuck(struct net *net, const struct arp_gw_walk *walk)
+{
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
+
+	if (agn->stuck_logged)
+		return;
+
+	agn->stuck_logged = arp_ns_warn_verdict(net, ARP_PROJECT
+		"%s: no room for any of %d new gateways, not protecting %pI4 of %s and those after it until a route changes%s\n",
+		__func__, ARP_GW_PENDING_MAX, &walk->left_gw,
+		walk->left_dev->name, arp_log_tag(net));
+}
+
 static void arp_gw_sync_net(struct net *net)
 {
+	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 	struct arp_gw_walk walk = {
 		.pending = LIST_HEAD_INIT(walk.pending),
 	};
@@ -2607,7 +2637,11 @@ static void arp_gw_sync_net(struct net *net)
 	 * route change tries again instead.
 	 */
 	if (walk.nomem || (walk.incomplete && made))
-		arp_gw_sync_later(net_generic(net, arp_gw_net_id));
+		arp_gw_sync_later(agn);
+	else if (walk.incomplete)
+		arp_gw_stuck(net, &walk);
+	if (!walk.incomplete || made)
+		agn->stuck_logged = false;
 
 	for_each_netdev(net, dev) {
 		gd = arp_gw_dev_rtnl(dev);
