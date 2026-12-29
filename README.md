@@ -7,9 +7,9 @@ The Ubuntu 26.10 (stonking) kernel with **arp_project** on top.
 | | |
 |---|---|
 | Base | Ubuntu `Ubuntu-unstable-7.4.0-3.3` (linux-unstable tag on upstream `v7.4-rc7`), with upstream `v7.4` merged in |
-| Ubuntu patches | everything in `linux-unstable 7.4.0-3.3`, plus the SAUCE patches from stonking `master-next` (`Ubuntu-7.3.0-27.27`) that 7.4 was missing (see `debian.master/changelog` for 7.4.0-7.7, 7.4.0-8.8, 7.4.0-9.9 and 7.4.0-13.13) |
+| Ubuntu patches | everything in `linux-unstable 7.4.0-3.3`, plus the SAUCE patches from stonking `master-next` (`Ubuntu-7.3.0-28.28`) that 7.4 was missing (see `debian.master/changelog` for 7.4.0-7.7, 7.4.0-8.8, 7.4.0-9.9, 7.4.0-13.13 and 7.4.0-14.14) |
 | upstream stable | none yet; `v7.4.1` is not released |
-| Package version | `7.4.0-13.13`, so `uname -r` says `7.4.0-13-generic` |
+| Package version | `7.4.0-14.14`, so `uname -r` says `7.4.0-14-generic` |
 | Older lines | the 7.3.x work is kept on the `linux-7.3` branch, ending at `7.3.0-27.27`, and the 7.2.x work on the `linux-7.2` branch, ending at `7.2.3-11.11` |
 | Added | arp_project 4.4 |
 
@@ -159,8 +159,8 @@ kernel has no `zfs.ko`.
   inode and xattr callbacks; the pull request does this against code that
   2.4.4 does not have yet. Drop the patches once a zfs-dkms that supports 7.4
   is out.
-- The modules go to `/usr/lib/modules/7.4.0-13-generic/kernel/zfs/zfs/` in
-  `linux-main-modules-zfs-7.4.0-13-generic`.
+- The modules go to `/usr/lib/modules/7.4.0-14-generic/kernel/zfs/zfs/` in
+  `linux-main-modules-zfs-7.4.0-14-generic`.
 - If zfs fails to build, the whole kernel build stops. To build without zfs,
   pass both of these, so that `linux-modules` does not depend on a package
   that was never built:
@@ -178,8 +178,8 @@ default installation. It is built here the same way as zfs.
 - The source is `v4l2loopback-dkms_0.15.3-1ubuntu2_all.deb`, set by
   `dkms_v4l2loopback_debpath` in `debian/rules.d/0-common-vars.mk`.
 - The module goes to
-  `/usr/lib/modules/7.4.0-13-generic/kernel/v4l2loopback/v4l2loopback/` in
-  `linux-main-modules-v4l2loopback-7.4.0-13-generic`. Only amd64 builds it.
+  `/usr/lib/modules/7.4.0-14-generic/kernel/v4l2loopback/v4l2loopback/` in
+  `linux-main-modules-v4l2loopback-7.4.0-14-generic`. Only amd64 builds it.
 - `do_linux_main_modules_depends=false` drops this dependency together with
   the zfs one. To build without it, pass `do_v4l2loopback=false` as well.
 
@@ -240,12 +240,12 @@ idle and the compile runs at about half the speed, whatever `-j` is.
 ## Installing
 
 ```sh
-sudo dpkg -i linux-modules-7.4.0-13-generic_*.deb \
-             linux-main-modules-zfs-7.4.0-13-generic_*.deb \
-             linux-main-modules-v4l2loopback-7.4.0-13-generic_*.deb \
-             linux-image-unsigned-7.4.0-13-generic_*.deb \
-             linux-headers-7.4.0-13_*.deb \
-             linux-headers-7.4.0-13-generic_*.deb
+sudo dpkg -i linux-modules-7.4.0-14-generic_*.deb \
+             linux-main-modules-zfs-7.4.0-14-generic_*.deb \
+             linux-main-modules-v4l2loopback-7.4.0-14-generic_*.deb \
+             linux-image-unsigned-7.4.0-14-generic_*.deb \
+             linux-headers-7.4.0-14_*.deb \
+             linux-headers-7.4.0-14-generic_*.deb
 ```
 
 With Secure Boot on, `linux-image-unsigned` will not boot.
@@ -253,7 +253,7 @@ With Secure Boot on, `linux-image-unsigned` will not boot.
 ### Secure Boot
 
 This tree does not produce a signed build. Stock Ubuntu's signed kernel
-(`linux-image-7.4.0-13-generic`) is made by a separate source (`linux-signed`)
+(`linux-image-7.4.0-14-generic`) is made by a separate source (`linux-signed`)
 that comes out of Canonical's signing service, so a kernel built here cannot
 be shipped that way. To run with Secure Boot on, you have two choices.
 
@@ -269,7 +269,7 @@ be shipped that way. To run with Secure Boot on, you have two choices.
                                   # manager comes up to confirm the enrolment
 
   sudo sbsign --key MOK.key --cert MOK.crt \
-      --output /boot/vmlinuz-7.4.0-13-generic /boot/vmlinuz-7.4.0-13-generic
+      --output /boot/vmlinuz-7.4.0-14-generic /boot/vmlinuz-7.4.0-14-generic
   ```
 
   Every newly installed kernel image has to be signed again.
