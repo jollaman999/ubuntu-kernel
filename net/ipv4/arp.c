@@ -5372,13 +5372,18 @@ static struct kobj_attribute clear_attacker_hwaddr_attr =
  * its own block list without reaching any other namespace. The table is
  * copied for each namespace, with data pointing at that namespace's
  * struct arp_gw_cfg and extra1 at its struct arp_gw_net.
+ *
+ * The proc_do*vec_minmax() helpers return 0 for a write they took no
+ * value from, an empty one or one past the start of the file. So each
+ * handler starts a write from a value that cannot be written, and one
+ * that is still there afterwards means there is nothing to do.
  */
 static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 			      void *buffer, size_t *lenp, loff_t *ppos)
 {
 	struct arp_gw_net *agn = table->extra1;
 	int *field = table->data;
-	int val = READ_ONCE(*field);
+	int val = SYSCTL_USER_TO_KERN(dir) ? -1 : READ_ONCE(*field);
 	struct ctl_table tmp = {
 		.data	= &val,
 		.maxlen	= sizeof(val),
@@ -5390,6 +5395,8 @@ static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 	rc = proc_dointvec_minmax(&tmp, dir, buffer, lenp, ppos);
 	if (rc || !SYSCTL_USER_TO_KERN(dir))
 		return rc;
+	if (val < 0)
+		return 0;
 
 	mutex_lock(&arp_cfg_mutex);
 	if (READ_ONCE(*field) != val) {
@@ -5413,7 +5420,8 @@ static int arp_gw_sysctl_timeout(const struct ctl_table *table, int dir,
 				 void *buffer, size_t *lenp, loff_t *ppos)
 {
 	struct arp_gw_net *agn = table->extra1;
-	unsigned int val = READ_ONCE(agn->cfg.attacker_timeout);
+	unsigned int val = SYSCTL_USER_TO_KERN(dir) ?
+			   UINT_MAX : READ_ONCE(agn->cfg.attacker_timeout);
 	struct ctl_table tmp = {
 		.data	= &val,
 		.maxlen	= sizeof(val),
@@ -5424,6 +5432,8 @@ static int arp_gw_sysctl_timeout(const struct ctl_table *table, int dir,
 	rc = proc_douintvec_minmax(&tmp, dir, buffer, lenp, ppos);
 	if (rc || !SYSCTL_USER_TO_KERN(dir))
 		return rc;
+	if (val == UINT_MAX)
+		return 0;
 
 	mutex_lock(&arp_cfg_mutex);
 	arp_gw_net_set_timeout(agn->net, val);
@@ -5456,6 +5466,8 @@ static int arp_gw_sysctl_clear(const struct ctl_table *table, int dir,
 	rc = proc_dointvec_minmax(&tmp, dir, buffer, lenp, ppos);
 	if (rc)
 		return rc;
+	if (!val)
+		return 0;
 
 	mutex_lock(&arp_cfg_mutex);
 	if (gw)
