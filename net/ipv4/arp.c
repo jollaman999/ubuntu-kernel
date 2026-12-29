@@ -1710,6 +1710,31 @@ static bool arp_gw_entry_kept(const struct neighbour *n, u16 state)
 	       (READ_ONCE(n->flags) & NTF_EXT_VALIDATED);
 }
 
+static bool arp_gw_probe(struct net_device *dev, __be32 gw,
+			 const unsigned char *target_ha);
+
+/*
+ * Ask the whole link who a gateway is, for an extern_valid entry that is
+ * not to be failed but may not hold the gateway's address: the kernel
+ * lets any packet from the gateway's address move such an entry, and
+ * nothing judged those while the gateway was unguarded. Left at that, the
+ * refresh of the entry only asks the address it holds, whose answer
+ * would be learnt as the gateway's. When nobody answers, the entry stays
+ * as the control plane may well have meant it.
+ */
+static void arp_gw_ask_link(struct net_device *dev, __be32 gw)
+{
+	if (!ARP_CFG(dev_net(dev), enable))
+		return;
+
+	rcu_read_lock();
+	if (arp_gw_find(dev, gw)) {
+		arp_gw_asked(dev, gw, NULL);
+		arp_gw_probe(dev, gw, NULL);
+	}
+	rcu_read_unlock();
+}
+
 /*
  * Fail the ARP entry of a gateway that has nothing protected, because
  * its record was just made or its protected address just forgotten.
@@ -1721,7 +1746,8 @@ static bool arp_gw_entry_kept(const struct neighbour *n, u16 state)
  * when the entry is refreshed, so its answer would be learnt as the
  * gateway's. With the entry failed the next packet to the gateway asks
  * the whole link and the answer is learnt the usual way. The entries
- * arp_gw_entry_kept() names stay.
+ * arp_gw_entry_kept() names stay, and for an extern_valid one the link is
+ * asked right away, see arp_gw_ask_link().
  */
 static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 {
@@ -1734,11 +1760,18 @@ static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 
 	neigh_ha_snapshot(ha, n, dev);
 	state = READ_ONCE(n->nud_state);
-	if ((state & NUD_VALID) && !arp_gw_entry_kept(n, state) &&
-	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
+	if (!(state & NUD_VALID) || (state & (NUD_PERMANENT | NUD_NOARP)))
+		goto out;
+
+	if (arp_gw_entry_kept(n, state)) {
+		arp_gw_ask_link(dev, gw);
+	} else if (!neigh_update(n, NULL, NUD_FAILED,
+				 NEIGH_UPDATE_F_OVERRIDE, 0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
 		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
 	}
+
+out:
 	neigh_release(n);
 }
 
@@ -2371,34 +2404,54 @@ static void arp_gw_mark_nexthops(struct net *net, void *arg)
  * address nor an accepted further port, and always when nothing is
  * protected yet: that entry was written while nothing judged the
  * gateway's packets, and refreshing it would only ask the address it
- * holds, whose answer would then be learnt as the gateway's. The entries
- * arp_gw_entry_kept() names are left alone. The update compares again
- * under the entry's lock, so an entry that moved on to the protected
- * address in the meantime stays. Returns whether the entry was failed,
- * with what it held in ha.
+ * holds, whose answer would then be learnt as the gateway's. The update
+ * compares again under the entry's lock, so an entry that moved on to the
+ * protected address in the meantime stays. Returns whether the entry was
+ * failed, with what it held in ha.
+ *
+ * The entries arp_gw_entry_kept() names are not failed. For an
+ * extern_valid one the whole link is asked instead, but not with heard
+ * set: a packet of the gateway was just let through then, and asking for
+ * every one of those would not end. It may have left the entry as it was,
+ * for having changed less than locktime ago, so the entry is moved to the
+ * protected address, if there is one.
  */
 static bool arp_gw_settle_entry(struct net_device *dev,
 				struct arp_gw_rec *rec, struct neighbour *n,
-				unsigned char *ha)
+				unsigned char *ha, bool heard)
 {
-	bool keep;
+	unsigned char protected[MAX_ADDR_LEN];
+	bool have, keep;
 	u16 state;
 
 	neigh_ha_snapshot(ha, n, dev);
 	state = READ_ONCE(n->nud_state);
-	if (!(state & NUD_VALID) || arp_gw_entry_kept(n, state))
+	if (!(state & NUD_VALID) || (state & (NUD_PERMANENT | NUD_NOARP)))
 		return false;
 
 	spin_lock_bh(&rec->lock);
-	keep = rec->protected &&
+	have = rec->protected;
+	memcpy(protected, rec->protected_hwaddr, dev->addr_len);
+	keep = have &&
 	       (rec->addr_len != dev->addr_len ||
 		!memcmp(rec->protected_hwaddr, ha, dev->addr_len) ||
 		__arp_gw_alt_match(rec, ha, dev->addr_len));
 	spin_unlock_bh(&rec->lock);
 
-	if (keep || neigh_update(n, ha, NUD_FAILED,
-				 NEIGH_UPDATE_F_OVERRIDE |
-				 NEIGH_UPDATE_F_IF_LLADDR, 0))
+	if (keep)
+		return false;
+
+	if (arp_gw_entry_kept(n, state)) {
+		if (!heard)
+			arp_gw_ask_link(dev, rec->gw);
+		else if (have)
+			neigh_update(n, protected, NUD_STALE,
+				     NEIGH_UPDATE_F_OVERRIDE, 0);
+		return false;
+	}
+
+	if (neigh_update(n, ha, NUD_FAILED,
+			 NEIGH_UPDATE_F_OVERRIDE | NEIGH_UPDATE_F_IF_LLADDR, 0))
 		return false;
 
 	trace_arp_gw_verdict(dev, rec->gw, ha, "ENTRY_DROPPED");
@@ -2427,7 +2480,7 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 	if (!n)
 		return;
 
-	if (arp_gw_settle_entry(dev, rec, n, ha))
+	if (arp_gw_settle_entry(dev, rec, n, ha, false))
 		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry held %*phC while unguarded, dropped"
 			ARP_GW_WHERE "\n",
@@ -4098,7 +4151,7 @@ static void arp_gw_settle_learnt(struct net_device *dev, __be32 gw,
 
 	rcu_read_lock();
 	rec = arp_gw_find(dev, gw);
-	if (rec && arp_gw_settle_entry(dev, rec, n, ha))
+	if (rec && arp_gw_settle_entry(dev, rec, n, ha, true))
 		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry took %*phC as its protection moved on, dropped"
 			ARP_GW_WHERE "\n",
