@@ -3439,6 +3439,9 @@ out:
  */
 #define ARP_SKB_REFUSED		BIT(31)	/* counted in ArpGwRefused */
 #define ARP_SKB_BLOCKED		BIT(30)	/* counted in ArpGwBlocked */
+#define ARP_SKB_PRINTED		BIT(29)	/* print_arp_info had its turn */
+#define ARP_SKB_LOGGED		BIT(28)	/* its refusal is logged */
+#define ARP_SKB_REPORTED	BIT(27)	/* arp_gw_report_request() logged it */
 
 /*
  * Whether what, one of the above, is still to be done for skb. It is
@@ -3463,8 +3466,9 @@ static bool arp_skb_once(struct sk_buff *skb, unsigned int what)
  * Either the table is holding somebody else's address or the request was
  * forged, and the packet alone cannot say which, so this only reports.
  */
-static void arp_gw_report_request(struct net_device *dev, __be32 gw,
-				  __be32 sip, unsigned char *sha, bool trusted)
+static void arp_gw_report_request(struct sk_buff *skb, struct net_device *dev,
+				  __be32 gw, __be32 sip, unsigned char *sha,
+				  bool trusted)
 {
 	unsigned char ha[MAX_ADDR_LEN];
 	struct neighbour *n;
@@ -3479,7 +3483,8 @@ static void arp_gw_report_request(struct net_device *dev, __be32 gw,
 	neigh_ha_snapshot(ha, n, dev);
 	if ((READ_ONCE(n->nud_state) & NUD_VALID) &&
 	    memchr_inv(ha, 0, dev->addr_len) &&
-	    !memcmp(ha, sha, dev->addr_len))
+	    !memcmp(ha, sha, dev->addr_len) &&
+	    arp_skb_once(skb, ARP_SKB_REPORTED))
 		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
 			"%s: %*phC asked for the gateway it is cached as%s"
 			ARP_GW_WHERE "\n",
@@ -3754,7 +3759,7 @@ static bool arp_gw_check(struct sk_buff *skb, struct net_device *dev,
 		   !memcmp(tha, dev->dev_addr, dev->addr_len);
 
 	if (asks_for_gw)
-		arp_gw_report_request(dev, tip, sip, sha, trusted);
+		arp_gw_report_request(skb, dev, tip, sip, sha, trusted);
 
 	if (!rec)
 		return false;
@@ -3770,11 +3775,12 @@ static bool arp_gw_check(struct sk_buff *skb, struct net_device *dev,
 			trace_arp_gw_verdict(dev, gw, sha, "BLOCKED");
 			if (arp_skb_once(skb, ARP_SKB_BLOCKED))
 				arp_gw_count(dev, LINUX_MIB_ARPGWBLOCKED);
-			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
-				"%s: %*phC was detected as an attacker!"
-				ARP_GW_WHERE "\n",
-				__func__, dev->addr_len, sha,
-				dev->name, &gw, arp_log_tag(dev_net(dev)));
+			if (arp_skb_once(skb, ARP_SKB_LOGGED))
+				arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
+					"%s: %*phC was detected as an attacker!"
+					ARP_GW_WHERE "\n",
+					__func__, dev->addr_len, sha,
+					dev->name, &gw, arp_log_tag(dev_net(dev)));
 			deny = true;
 			goto decided;
 		}
@@ -3874,9 +3880,9 @@ static bool arp_gw_check(struct sk_buff *skb, struct net_device *dev,
 		 * would otherwise fill the log. Only a reply, a request for
 		 * this host or a gratuitous one is reported.
 		 */
-		if (is_reply || tip == sip ||
-		    inet_addr_type_dev_table(dev_net(dev), dev, tip) ==
-		    RTN_LOCAL)
+		if ((is_reply || tip == sip ||
+		     inet_addr_type_dev_table(dev_net(dev), dev, tip) ==
+		     RTN_LOCAL) && arp_skb_once(skb, ARP_SKB_LOGGED))
 			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: %*phC claims the gateway without being asked, ignored"
 				ARP_GW_WHERE "\n",
@@ -3885,11 +3891,12 @@ static bool arp_gw_check(struct sk_buff *skb, struct net_device *dev,
 		deny = true;
 		break;
 	case ARP_GW_REFUSED:
-		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
-			"%s: %*phC stays refused for the gateway, not verifying it again yet"
-			ARP_GW_WHERE "\n",
-			__func__, dev->addr_len, sha,
-			dev->name, &gw, arp_log_tag(dev_net(dev)));
+		if (arp_skb_once(skb, ARP_SKB_LOGGED))
+			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
+				"%s: %*phC stays refused for the gateway, not verifying it again yet"
+				ARP_GW_WHERE "\n",
+				__func__, dev->addr_len, sha,
+				dev->name, &gw, arp_log_tag(dev_net(dev)));
 		deny = true;
 		break;
 	case ARP_GW_NOT_PROVEN:
@@ -4025,10 +4032,11 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	 * Anyone on the link can send ARP as fast as they like. The rate
 	 * limit is checked once here for the packet, and the answer also
 	 * covers the line arp_gw_check() adds, so a packet's gateway line
-	 * only comes with the packet's own line.
+	 * only comes with the packet's own line. A request held for
+	 * proxy_delay is not printed as received again when it is answered.
 	 */
 	if (ARP_CFG(net, enable) && ARP_CFG(net, print_info) &&
-	    arp_print_ok(net)) {
+	    arp_skb_once(skb, ARP_SKB_PRINTED) && arp_print_ok(net)) {
 		print_info = true;
 		arp_print_info(dev, arp, 0);
 	}
