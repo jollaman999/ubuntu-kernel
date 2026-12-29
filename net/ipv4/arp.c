@@ -2149,6 +2149,14 @@ static void arp_gw_no_room(struct net_device *dev, struct arp_gw_dev *gd,
 		arp_log_tag(dev_net(dev)));
 }
 
+/* gw gets no record on dev for now, the walk is run again for it. */
+static void arp_gw_no_memory(struct net_device *dev, __be32 gw)
+{
+	arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
+		"%s: no memory for gateway %pI4 of %s, trying again later%s\n",
+		__func__, &gw, dev->name, arp_log_tag(dev_net(dev)));
+}
+
 /*
  * The gateway of rec is judged from now on, and was not until now. Its
  * entry is settled again by arp_gw_settle_late(). Called by the sync work
@@ -2229,6 +2237,9 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 
 	p = kmalloc(sizeof(*p), GFP_KERNEL_ACCOUNT);
 	if (!p) {
+		/* Every further nexthop may fail here too, one line is enough. */
+		if (!walk->nomem)
+			arp_gw_no_memory(dev, gw);
 		walk->nomem = true;
 		return;
 	}
@@ -2304,9 +2315,7 @@ static void arp_gw_make(struct net_device *dev, __be32 gw,
 	/* Charged to the namespace's memory cgroup, see arp_gw_sync_work(). */
 	rec = kzalloc(sizeof(*rec), GFP_KERNEL_ACCOUNT);
 	if (!rec) {
-		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
-			"%s: no memory for gateway %pI4 of %s, trying again later%s\n",
-			__func__, &gw, dev->name, arp_log_tag(dev_net(dev)));
+		arp_gw_no_memory(dev, gw);
 		arp_gw_sync_later(net_generic(dev_net(dev), arp_gw_net_id));
 		return;
 	}
