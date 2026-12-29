@@ -1091,6 +1091,12 @@ struct arp_gw_rec {
 	bool			seen;
 	u64			unrouted_at;
 
+	/*
+	 * The gateway's entry is to be settled again after a grace period,
+	 * see arp_gw_settle_late(). Used by the sync work only.
+	 */
+	bool			unsettled;
+
 	spinlock_t	lock;
 
 	/*
@@ -1734,7 +1740,10 @@ struct arp_gw_net {
 	spinlock_t		attacker_lock;	/* attackers[] */
 	struct arp_attacker	attackers[ARP_ATTACKER_SLOTS];
 
-	/* ARP_GW_NET_RECHECK: see arp_gw_net_recheck() */
+	/*
+	 * ARP_GW_NET_RECHECK: see arp_gw_net_recheck()
+	 * ARP_GW_NET_UNSETTLED: see arp_gw_settle_late()
+	 */
 	unsigned long		flags;
 
 	/* When the last walk of the routes started, see ARP_GW_SYNC_GAP. */
@@ -1757,6 +1766,7 @@ struct arp_gw_net {
 };
 
 #define ARP_GW_NET_RECHECK	0
+#define ARP_GW_NET_UNSETTLED	1
 
 static unsigned int arp_gw_net_id __read_mostly;
 
@@ -1873,6 +1883,8 @@ static void arp_gw_net_recheck(struct net *net)
 {
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
+	/* The work that finds the bit set must find the setting on as well. */
+	smp_mb__before_atomic();
 	set_bit(ARP_GW_NET_RECHECK, &agn->flags);
 	schedule_delayed_work(&agn->sync_work,
 			      arp_gw_sync_wait(READ_ONCE(agn->synced_at), 0));
@@ -1916,6 +1928,19 @@ static void arp_gw_no_room(struct net_device *dev, __be32 gw)
 }
 
 /*
+ * The gateway of rec is judged from now on, and was not until now. Its
+ * entry is settled again by arp_gw_settle_late(). Called by the sync work
+ * only, under RTNL.
+ */
+static void arp_gw_unsettled(struct net_device *dev, struct arp_gw_rec *rec)
+{
+	struct arp_gw_net *agn = net_generic(dev_net(dev), arp_gw_net_id);
+
+	rec->unsettled = true;
+	set_bit(ARP_GW_NET_UNSETTLED, &agn->flags);
+}
+
+/*
  * A route on dev goes through gw. Called once per nexthop, so the same
  * gateway can come more than once. A record that is already there is
  * marked; a gateway without one is only noted, and the records are made
@@ -1948,6 +1973,7 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 				rec->rejoined = true;
 			spin_unlock_bh(&rec->lock);
 			WRITE_ONCE(rec->routed, true);
+			arp_gw_unsettled(dev, rec);
 			arp_gw_recheck_entry(dev, rec);
 		}
 		return;
@@ -2031,11 +2057,13 @@ static void arp_gw_make(struct net_device *dev, __be32 gw)
 	rec->seen = true;
 	rec->routed = true;
 	list_add_tail_rcu(&rec->list, &gd->recs);
+	arp_gw_unsettled(dev, rec);
 
 	/*
 	 * Only now, with the record there to keep the next claim off the
 	 * table. Failed any earlier, the entry could be written again in
-	 * between.
+	 * between. A packet that was past arp_gw_check() before the record
+	 * was there can still write it, see arp_gw_settle_late().
 	 */
 	arp_gw_fail_entry(dev, gw);
 }
@@ -2168,7 +2196,7 @@ static bool arp_gw_settle_entry(struct net_device *dev,
  * time any request or reply from the gateway's address could move the
  * entry. Without this the entry stays where the claimant put it once
  * protection is back, since nothing judges an entry, only the packets
- * that would change it. Callers hold RTNL.
+ * that would change it. Callers hold RTNL or rcu_read_lock().
  */
 static void arp_gw_recheck_entry(struct net_device *dev,
 				 struct arp_gw_rec *rec)
@@ -2289,9 +2317,57 @@ static void arp_gw_recheck_net(struct net *net)
 		if (!gd)
 			continue;
 		list_for_each_entry(rec, &gd->recs, list)
-			if (rec->routed)
+			if (rec->routed) {
+				arp_gw_unsettled(dev, rec);
 				arp_gw_recheck_entry(dev, rec);
+			}
 	}
+}
+
+/*
+ * Settle once more the entries of the gateways the sync just brought
+ * under protection. A packet that found no record in arp_gw_check(), or
+ * found arp_project_enable off, goes on to the table unjudged. It can get
+ * there after the record is out and the entry was settled, and the entry
+ * then holds whatever that packet claimed, with nothing left to look at it
+ * again: the host sends the gateway's traffic there, and with nothing
+ * protected yet it learns the address as the gateway's when it refreshes
+ * the entry.
+ *
+ * arp_process() goes from the verdict to the table within one RCU
+ * read-side critical section. One that is still running when
+ * synchronize_rcu() returns began after it was called, so it sees the
+ * record and the setting; every earlier one is done, and what it wrote is
+ * seen here. That orders both sides, so neither needs a barrier of its
+ * own, and a packet pays nothing for this whether or not its device has a
+ * gateway.
+ *
+ * Called without RTNL, which every namespace would otherwise wait for
+ * through the grace period. rec->unsettled needs no lock: only the sync
+ * work uses it, and that never runs twice at once.
+ */
+static void arp_gw_settle_late(struct net *net)
+{
+	struct net_device *dev;
+
+	synchronize_rcu();
+
+	rcu_read_lock();
+	for_each_netdev_rcu(net, dev) {
+		struct arp_gw_dev *gd = arp_gw_dev_of(dev);
+		struct arp_gw_rec *rec;
+
+		if (!gd)
+			continue;
+
+		list_for_each_entry_rcu(rec, &gd->recs, list) {
+			if (!rec->unsettled)
+				continue;
+			rec->unsettled = false;
+			arp_gw_recheck_entry(dev, rec);
+		}
+	}
+	rcu_read_unlock();
 }
 
 static void arp_gw_sync_work(struct work_struct *work)
@@ -2308,6 +2384,9 @@ static void arp_gw_sync_work(struct work_struct *work)
 		arp_gw_recheck_net(agn->net);
 	rtnl_unlock();
 	set_active_memcg(old_memcg);
+
+	if (test_and_clear_bit(ARP_GW_NET_UNSETTLED, &agn->flags))
+		arp_gw_settle_late(agn->net);
 }
 
 static int arp_gw_nexthop_event(struct notifier_block *nb,
