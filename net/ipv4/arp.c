@@ -1681,6 +1681,19 @@ static void arp_gw_forget_dev(const struct net_device *dev)
 }
 
 /*
+ * Whether the ARP entry n in state is not one to fail for having been
+ * written while nothing judged the gateway's packets. A permanent or
+ * noarp entry is the administrator's. An extern_valid one was validated
+ * by a control plane in user space, and the kernel is not to invalidate
+ * it, see NTF_EXT_EXT_VALIDATED.
+ */
+static bool arp_gw_entry_kept(const struct neighbour *n, u16 state)
+{
+	return (state & (NUD_PERMANENT | NUD_NOARP)) ||
+	       (READ_ONCE(n->flags) & NTF_EXT_VALIDATED);
+}
+
+/*
  * Fail the ARP entry of a gateway that has nothing protected, because
  * its record was just made or its protected address just forgotten.
  * Whatever the entry holds was written while nothing judged the
@@ -1690,8 +1703,8 @@ static void arp_gw_forget_dev(const struct net_device *dev)
  * host would go on sending to that address, and only ever ask it alone
  * when the entry is refreshed, so its answer would be learnt as the
  * gateway's. With the entry failed the next packet to the gateway asks
- * the whole link and the answer is learnt the usual way. Permanent and
- * noarp entries are the administrator's and stay.
+ * the whole link and the answer is learnt the usual way. The entries
+ * arp_gw_entry_kept() names stay.
  */
 static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 {
@@ -1704,7 +1717,7 @@ static void arp_gw_fail_entry(struct net_device *dev, __be32 gw)
 
 	neigh_ha_snapshot(ha, n, dev);
 	state = READ_ONCE(n->nud_state);
-	if ((state & NUD_VALID) && !(state & (NUD_PERMANENT | NUD_NOARP)) &&
+	if ((state & NUD_VALID) && !arp_gw_entry_kept(n, state) &&
 	    !neigh_update(n, NULL, NUD_FAILED, NEIGH_UPDATE_F_OVERRIDE, 0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
 		arp_gw_count(dev, LINUX_MIB_ARPGWENTRYDROPPED);
@@ -2310,11 +2323,11 @@ static void arp_gw_mark_nexthops(struct net *net, void *arg)
  * address nor an accepted further port, and always when nothing is
  * protected yet: that entry was written while nothing judged the
  * gateway's packets, and refreshing it would only ask the address it
- * holds, whose answer would then be learnt as the gateway's. A permanent
- * or noarp entry is the administrator's and is left alone. The update compares again under the
- * entry's lock, so an entry that moved on to the protected address in
- * the meantime stays. Returns whether the entry was failed, with what it
- * held in ha.
+ * holds, whose answer would then be learnt as the gateway's. The entries
+ * arp_gw_entry_kept() names are left alone. The update compares again
+ * under the entry's lock, so an entry that moved on to the protected
+ * address in the meantime stays. Returns whether the entry was failed,
+ * with what it held in ha.
  */
 static bool arp_gw_settle_entry(struct net_device *dev,
 				struct arp_gw_rec *rec, struct neighbour *n,
@@ -2325,7 +2338,7 @@ static bool arp_gw_settle_entry(struct net_device *dev,
 
 	neigh_ha_snapshot(ha, n, dev);
 	state = READ_ONCE(n->nud_state);
-	if (!(state & NUD_VALID) || (state & (NUD_PERMANENT | NUD_NOARP)))
+	if (!(state & NUD_VALID) || arp_gw_entry_kept(n, state))
 		return false;
 
 	spin_lock_bh(&rec->lock);
