@@ -34,15 +34,16 @@ The whole path, in order. Each step has a section of its own below.
    ``ARP_GW_SYNC_DELAY`` later ``arp_gw_sync_work()`` walks the routes
    under RTNL and makes a record for every IPv4 gateway of the device.
    Changes that come in the meantime join that one walk. Records are
-   made nowhere else. See `Limits`_ for which gateways and how many.
+   made nowhere else. See `Limits`_ for which gateways, how many and how
+   soon.
 
 2. **The first address is learnt from this host's own question.** A
    record starts with nothing protected, and whatever the ARP table held
-   for the gateway is failed when the record is made. ``arp_gw_claim()``
-   fills it from the reply to this host's request for the gateway, or
-   from a permanent or noarp entry the administrator set. Once the
-   record is there no frame claiming the gateway reaches the ARP table
-   until then.
+   for the gateway is failed when the record is made, a permanent, noarp
+   or ``extern_valid`` entry aside. ``arp_gw_claim()`` fills it from the
+   reply to this host's request for the gateway, or from a permanent or
+   noarp entry the administrator set. Once the record is there no frame
+   claiming the gateway reaches the ARP table until then.
 
 3. **Every ARP packet from a gateway is judged first.** ``arp_process()``
    calls ``arp_gw_check()`` before it touches the ARP table. The
@@ -158,6 +159,14 @@ before this host asks for it; it is answered, and the table learns the
 gateway when this host asks. A unicast address here is one a station
 can have: not all zeros and, on Ethernet, not multicast.
 
+This host often asks before the record is there, since whatever adds a
+route tends to send through it at once. When the record is made, or
+consulted again after its route was away, and the gateway's entry is
+still incomplete, that request counts from the time it went out, so its
+answer is taken for as long as if the record had been there. With
+``app_solicit`` set the first requests only go to a daemon in user
+space, so none is counted then.
+
 An answer to this host's own request that is refused only for its
 framing, because its link source is not its sender address or its
 target hardware address is not this host's, is logged as ``X answered
@@ -174,8 +183,34 @@ between a single request from the gateway's address writes its sender
 into the table, over an entry that was already resolved as well.
 ``arp_gw_make()`` fails such an entry once the record is there, as
 ``clear_gw_hwaddr`` does, so the next packet to the gateway asks the
-whole link. A packet that was judged just before that can still land
-in the table after it, which is why the entry is not taken even then.
+whole link. A packet that was already past ``arp_gw_check()`` can still
+land in the table after it. So the entry is looked at once more when
+every such packet is done, and failed again if one of them wrote it.
+
+An entry flagged ``extern_valid`` (``NTF_EXT_EXT_VALIDATED``) was
+validated by a control plane in user space, and the kernel is not to
+invalidate it, so arp_project never fails one. Its address is not taken
+as the protected one either, since any packet from the gateway's address
+can move such an entry while nothing judges it. Where another entry
+would be failed, this host asks the whole link for the gateway right
+away instead: when the record is made, on ``clear_gw_hwaddr``, when the
+gateway is guarded again and the entry holds neither the protected
+address nor an accepted further port, and when it holds an address just
+blocked. The gateway's answer is judged like any other and moves the
+entry. Until then the entry stays as it is and this host goes on sending
+to the address in it.
+
+An answer can be missed, so the link is asked again after one second,
+after two and after four more, and from there on about every eight
+seconds (``ARP_GW_ASK_GAP_MAX``). That ends when the entry holds another
+address, is gone or is made permanent or noarp, when its address is
+accepted as the gateway's, and when the gateway is not guarded any more.
+A block that times out or is cleared does not end it while another
+address is protected, since that moves no entry. With nothing protected
+and the address not blocked, the entry may well be right for a gateway
+that does not answer, so that ends after ``ARP_GW_ASK_TRIES`` requests
+and the entry stays. In the other cases a line in the log says once,
+after about 15 seconds, that the gateway does not answer.
 
 Verification
 ============
@@ -256,6 +291,10 @@ Blocking a claimant also fails the gateway's ARP entry when that entry
 holds the blocked address, so the next packet resolves the gateway
 again. A permanent or noarp entry is left as it was set, and logged:
 what the administrator pinned is not for a packet off the link to undo.
+An ``extern_valid`` entry is left and logged too, and the whole link is
+asked for the gateway, again and again until the entry moves, see `How a
+packet is handled`_. Until then this host goes on sending to the blocked
+address.
 
 The two halves are not equally sound:
 
@@ -274,6 +313,9 @@ verification again. That goes for a claimant that never answered, a
 replacement that was refused and a further port with no room left. It
 is refused throughout either way; only the probing waits. A gateway
 that does come back is picked up on the first verification after that.
+The refusal ends early when no route went through the gateway any more
+and one does again, as the host may be on another network by then. While
+any route through the gateway stays, it stands for its full time.
 
 sysfs
 =====
@@ -289,6 +331,11 @@ namespace has a block list of its own, sixteen slots shared by its
 devices; each entry belongs to the device it was caught on and blocks
 the address only there. ``attacker_timeout``, ``clear_gw_hwaddr`` and
 ``clear_attacker_hwaddr`` written here act on every namespace at once.
+
+Writing any file here, and reading the three lists, takes
+``CAP_NET_ADMIN`` over the host. Being uid 0 is not enough, since a
+container's root can be that too; without the capability the call fails
+with ``EPERM``. The other files are read as their mode says.
 
 Switches
 --------
@@ -331,15 +378,19 @@ use up the ``net_ratelimit()`` budget that the rest of the network
 stack's messages share, and leaves the packets of the other namespaces
 in the log. The namespaces other than the host's (``init_net``) also
 share 50 packets every 5 seconds between them, so that many of them
-cannot fill the log together.
+cannot fill the log together. The lines saying how many of their packets
+were left out count against that as well.
 
 ``ignore_gw_update_by_request`` and ``ignore_gw_update_by_reply`` are
 what makes a refusal hold. With one of them at 0, every packet of that
 kind that arp_project refuses still reaches the ARP table: a blocked
 address, a claimant under verification, and a frame from the gateway's
 address before anything is protected, which can leave an entry behind
-to be protected on the next packet. The verdicts and log lines stay the
-same; only the table no longer follows them.
+whose address is learnt as the gateway's once this host refreshes it.
+The verdicts and log lines stay the same; only the table no longer
+follows them. Setting it back to 1 has the gateways' entries checked
+within about a second, as turning ``arp_project_enable`` on does, and
+those that moved meanwhile are failed, see `Limits`_.
 
 ``allow_multi_gw_hwaddr`` is a choice between two failures. At 1, the
 default, a live attacker that answers this host's broadcast for the
@@ -409,19 +460,19 @@ how_to_use_ko             0444  the same in Korean
 The two clear files do different things. ``clear_attacker_hwaddr``
 withdraws "this one is an attacker". ``clear_gw_hwaddr`` withdraws "the
 gateway is this address", which is what a real router swap needs, and
-what a machine that booted while an attack was already running needs.
-It also fails the gateways' ARP entries, permanent and noarp ones
-aside. Otherwise this host would go on sending to whatever an entry
-still held, the old router after a swap, and a refresh of the entry
-only asks that address, so an old router still answering would be
-learnt again and the new one refused all over again. The next packet
-to the gateway asks the whole link instead, and the answer is learnt as
-at first.
+what a machine that booted while an attack was already running needs. It
+also fails the gateways' ARP entries, permanent, noarp and
+``extern_valid`` ones aside; for the last kind it asks the whole link at
+once. Otherwise this host would go on sending to whatever an entry still
+held, the old router after a swap, and a refresh of the entry only asks
+that address, so an old router still answering would be learnt again and
+the new one refused all over again. The next packet to the gateway asks
+the whole link instead, and the answer is learnt as at first.
 
-The three read files list every network namespace, so they are for
-root. They hold one page: when a list does not fit, the lines that do
-are followed by one that says so and names the file to read in
-``/proc/net/arp_project`` instead.
+The three read files list every network namespace, so they are for root
+with ``CAP_NET_ADMIN`` over the host. They hold one page: when a list
+does not fit, the lines that do are followed by one that says so and
+names the file to read in ``/proc/net/arp_project`` instead.
 
 Per namespace
 -------------
@@ -434,11 +485,21 @@ settings, under the same names as the files of the same kind above:
 ``allow_gw_hwaddr_change``, ``allow_multi_gw_hwaddr`` and
 ``attacker_timeout``, and the write-only ``clear_gw_hwaddr`` and
 ``clear_attacker_hwaddr``. Written there, a setting and a clear only
-reach that namespace, so a container's root can turn arp_project off,
-forget its own protected addresses or unblock its own block list
-without touching any other namespace. Values out of range are refused
-the same way as in sysfs. ``sysctl`` in the initial namespace sets only
-the initial namespace; the sysfs files are the way to set every one.
+reach that namespace, so a container's root with ``CAP_NET_ADMIN`` can
+turn arp_project off, forget its own protected addresses or unblock its
+own block list without touching any other namespace. Values out of range
+are refused the same way as in sysfs. ``sysctl`` in the initial
+namespace sets only the initial namespace; the sysfs files are the way
+to set every one.
+
+Writing takes ``CAP_NET_ADMIN`` in the user namespace that owns the
+network namespace, as ``net.ipv4.ip_forward`` does, and fails with
+``EPERM`` without it, for uid 0 too. The write is what is checked, so a
+process that opened the file and dropped the capability since cannot
+write either. A container runtime that sets its sysctls before it drops
+the capability is not affected. Reading goes by the mode. A write that
+carries no value, an empty one or a second one on the same open file,
+does nothing.
 
 ``/proc/net/arp_project/`` is the view from inside a network namespace,
 a container's included. Like ``/proc/net/arp``, each namespace has its
@@ -491,24 +552,42 @@ Log lines
 
 A line about one gateway ends with the device and the gateway it is
 about, as in ``(eth0, gateway 192.0.2.1)``; the table leaves that out.
-Each verdict line prints at most ten times in five seconds.
+Each line prints at most ten times in five seconds. Of the host's lines
+three kinds are not limited: what writing a setting or a clear logs,
+``Deleted gateway from ARP table`` and ``N blocked address(es) timed
+out``. A request held for ``proxy_delay`` is judged again when it is
+answered, but its lines are printed once.
 
 Any user can make a network namespace of their own and have it log, so
 a line about a namespace other than the host's (``init_net``) also ends
 with ``in namespace N``, N being the number ``readlink
 /proc/PID/ns/net`` shows for it; a ``print_arp_info`` packet line has
 it after ``arp_print_info -`` instead, so that the line still ends with
-the packet. The host's lines are the ones without it::
+the packet. The host's lines are the ones without it, but for what a
+``net.ipv4.arp_project.*`` write logs, which always names the
+namespace::
 
   arp: arp_project: arp_gw_apply_verdict: ARP spoofing attacker detected as 02:00:00:00:00:03 (eth0, gateway 192.0.2.1)
   arp: arp_project: arp_gw_apply_verdict: ARP spoofing attacker detected as 02:00:00:00:00:03 (eth0, gateway 192.0.2.1) in namespace 4026532185
   arp: arp_project: arp_print_info - in namespace 4026532185: received request on eth0 (c6:b7:28:9b:b0:65): sender 02:00:00:00:00:22 192.0.2.66, target 00:00:00:00:00:00 192.0.2.99
 
-The other namespaces' lines count against a budget of their own, ten
-times in five seconds for each line as well, which they share however
-many of them there are; they cannot use up what the host's lines get.
-What their ``net.ipv4.arp_project.*`` writes log is counted the same
-way; what the host's log is not limited.
+The other namespaces' lines count against budgets of their own, which
+they share however many of them there are, so they cannot use up what
+the host's lines get. Each line prints at most ten times in five seconds
+for all of them together. Lines about single packets,
+``net.ipv4.arp_project.*`` writes and blocks that timed out also share a
+total of 50 in five seconds. The lines about what arp_project did do not
+count against that total: a verification it opened and the verdict, a
+change to what is protected or blocked, a gateway left unprotected, a
+gateway entry it dropped or left in place. So a namespace that fills the
+total does not keep an attack on another one out of the log; it can
+still use up the ten of a single line.
+
+``print_arp_info`` packet lines have a total of 50 of their own. A line
+saying how many were held back ends with ``in namespace N`` for those
+and with ``in other namespaces`` for the rest. ``arp_project: other
+namespaces: N callbacks suppressed`` says that one of the two totals ran
+out.
 
 ==========================================================================  =====================
 Line                                                                        Meaning
@@ -522,6 +601,17 @@ Deleted gateway from ARP table                                              the 
 gateway entry holding X is static, left in place                            as above, but the
                                                                             entry is permanent
                                                                             or noarp and stays
+gateway entry holding X is extern_valid, left in place                      the same for an
+                                                                            extern_valid entry;
+                                                                            the whole link is
+                                                                            asked for the gateway
+gateway entry still holds X, the gateway does not answer, asking on         for about 15 seconds
+                                                                            no answer moved an
+                                                                            extern_valid entry
+                                                                            off X, which is not
+                                                                            the gateway's; the
+                                                                            link is asked on;
+                                                                            logged once
 not blocking X, it is the protected gateway                                 X is protected for
                                                                             a gateway of the
                                                                             device, so it is
@@ -589,14 +679,34 @@ more than one station claimed the gateway, last X, protected address kept   the 
                                                                             broadcast beside
                                                                             X, so nobody was
                                                                             taken
-gateway entry held X while unguarded, dropped                               the route came back
-                                                                            or protection was
-                                                                            turned on, and the
-                                                                            entry held neither
-                                                                            the protected
-                                                                            address nor a
-                                                                            further port
-refused an ICMP redirect from protected gateway X to unprotected Y          a redirect off a
+gateway entry held X while unguarded, dropped                               the gateway is new,
+                                                                            its route came back,
+                                                                            or arp_project_enable
+                                                                            or an
+                                                                            ignore_gw_update_by_*
+                                                                            setting went back on,
+                                                                            and the entry held
+                                                                            neither the protected
+                                                                            address nor a further
+                                                                            port; can come twice
+                                                                            for one gateway
+gateway entry took X as its protection moved on, dropped                    a packet from X was
+                                                                            let through just as
+                                                                            the protection moved
+                                                                            to another address or
+                                                                            clear_gw_hwaddr
+                                                                            forgot it, and what
+                                                                            it wrote was dropped
+X answered for the gateway but REASON, not learnt                           X answered this
+                                                                            host's request before
+                                                                            any address was
+                                                                            learnt, but its link
+                                                                            source is not X or
+                                                                            the answer is not
+                                                                            addressed to this
+                                                                            host's hardware
+                                                                            address
+DEV refused an ICMP redirect from protected gateway X to unprotected Y      a redirect off a
                                                                             gateway was
                                                                             ignored, see
                                                                             ignore_gw_redirect
@@ -607,11 +717,33 @@ X asked for the gateway it is cached as (link source does not match)        the 
                                                                             source is not X
 DEV has more than 64 gateways, not protecting Y                             a route through a
                                                                             65th gateway is
-                                                                            left unprotected
+                                                                            left unprotected;
+                                                                            logged once, and
+                                                                            again only after the
+                                                                            device had room for
+                                                                            all of its gateways
+no memory for gateway Y of DEV, trying again later                          the namespace's
+                                                                            memory cgroup is at
+                                                                            its limit, or the
+                                                                            host is out of
+                                                                            memory; Y is
+                                                                            unprotected until
+                                                                            there is some, see
+                                                                            `Limits`_
+no room for any of 256 new gateways, not protecting Y of DEV ...            the new gateways one
+                                                                            walk takes in were
+                                                                            all past their
+                                                                            devices' 64, so Y and
+                                                                            those after it are
+                                                                            unprotected until a
+                                                                            route changes, see
+                                                                            `Limits`_
 N blocked address(es) timed out                                             blocked addresses
                                                                             older than
                                                                             attacker_timeout
-                                                                            were let go
+                                                                            were let go, found by
+                                                                            a packet, a new block
+                                                                            or a read of the list
 all 16 slots were taken, dropped the oldest                                 the block list was
                                                                             full, so the oldest
                                                                             address made room
@@ -636,6 +768,9 @@ when arp_project failed a gateway's ARP entry.
   echo 1 > /sys/kernel/tracing/events/arp_project/enable
   cat /sys/kernel/tracing/trace_pipe
 
+A request held for ``proxy_delay`` comes up twice here, when it arrives
+and when it is answered.
+
 Counters
 --------
 
@@ -655,6 +790,8 @@ ArpGwRedirectRefused  ICMP redirects refused by ignore_gw_redirect
 ArpGwEntryDropped     gateway ARP entries arp_project failed
 ====================  =================================================
 
+A request held for ``proxy_delay`` is counted once.
+
 Limits
 ======
 
@@ -668,9 +805,10 @@ an attack that answers first protects the attacker. What the table held
 from before the route existed is failed when the record is made and is
 not taken. An entry the table took while arp_project was off, or while
 the route was away, for a gateway whose address was never learnt is
-failed the same way once protection or the route is back. A host that moves to another
-network runs the same race on the first verdict after the route comes
-back, see below.
+failed the same way once protection or the route is back. For an
+``extern_valid`` entry the link is asked instead, which is the same
+race. A host that moves to another network runs it on the first verdict
+after the route comes back, see below.
 ``protected_gw_hwaddr`` shows what was taken and ``clear_gw_hwaddr`` is
 the only way out.
 
@@ -717,6 +855,14 @@ is taken as a further port, at 0 it is blocked, and either way the old
 address stays protected. Nothing at the ARP layer tells those answers
 from the old router's own; ``clear_gw_hwaddr`` is the way out.
 
+**Asking may not bring an extern_valid entry back.**
+A gateway that answers requests sent to it alone but not those sent to
+the whole link does not get its entry back by being asked. What does
+answer is judged as after any other broadcast. So once the gateway's
+route came back and while the gateway stays silent, an address that
+alone answers can pass the verification and become the protected one,
+see below.
+
 **With ignore_gw_update_by_request or ignore_gw_update_by_reply at 0**
 the refusals of that kind of packet are log lines only, and the ARP
 table takes the packet anyway. See `Switches`_.
@@ -751,23 +897,60 @@ the nexthop notifier does the same for nexthop objects, and a work item
 then walks the routes under RTNL ``ARP_GW_SYNC_DELAY`` later and brings
 every device's records in line. Changes that come in the meantime join
 that walk, so filling a table with many routes costs a few walks rather
-than one per route. The walk goes through the routes once, and a
-namespace's walks are at least ``ARP_GW_SYNC_GAP`` apart: RTNL is shared
-by every namespace, and a namespace with a great many routes changing
-one of them over and over would otherwise keep it from everybody else.
-A change after a quiet spell is still followed ``ARP_GW_SYNC_DELAY``
-later; under a stream of changes a new gateway can go unprotected for up
-to ``ARP_GW_SYNC_GAP``. Records are only made there, so the receive path
+than one per route. Records are only made there, so the receive path
 allocates nothing and nothing arriving on the wire can make the list
-grow. A device has room for ``ARP_GW_ROUTED_MAX`` routed gateways; a
-gateway past that is logged and left unprotected, and it neither keeps
-another device's new gateway out of the walk nor has the walk run again
-while the routes stay as they are. While ``arp_project_enable`` is 0 the routes are not followed at
-all and the lists show what they held when it went off; turning it on
-again syncs each namespace it was turned on in, at once or
-``ARP_GW_SYNC_GAP`` after that namespace's last walk, so turning it off
-and on over and over walks no more often than a stream of route changes
-does.
+grow.
+
+**How soon.** RTNL is shared by every namespace, and a namespace with a
+great many routes changing one of them over and over would otherwise
+keep it from everybody else. So a walk goes through the routes once, and
+a namespace's walks start at least ``ARP_GW_SYNC_GAP`` apart. In a
+namespace other than the host's, the next walk also waits
+``ARP_GW_SYNC_SHARE`` times as long as the last one took, up to
+``ARP_GW_SYNC_GAP_MAX``: 500 times, up to 10 seconds. That is more than
+``ARP_GW_SYNC_GAP`` as soon as a walk takes longer than about 2 ms. How
+many nexthops that is depends on the machine; on the one it was measured
+on, 25,600 of them made the wait about 1.6 seconds and 32,000 about 3.8.
+A change after a quiet spell is still followed ``ARP_GW_SYNC_DELAY``
+later, and no namespace waits for the walks of another one.
+
+Until the next walk has run, a new gateway is unprotected, one that had
+no route at the last walk stays unguarded though its route is back, and
+one whose last route went away is still judged and listed. Under a
+stream of changes that lasts up to ``ARP_GW_SYNC_GAP``, and up to about
+10 seconds in a namespace other than the host's with a large table. One
+walk takes in at most ``ARP_GW_PENDING_MAX`` new gateways, so of a great
+many added at once every further 256 wait for one more walk, up to 10
+seconds each time.
+Nothing limits what the walks of all namespaces take together: the time
+they hold RTNL grows with the number of namespaces.
+
+**Room.** A device has room for ``ARP_GW_ROUTED_MAX`` routed gateways.
+A gateway past that is left unprotected, and the device is logged once,
+and again only after it had room for all of its gateways. Such a gateway
+neither keeps another device's new gateway out of the walk nor has the
+walk run again while the routes stay as they are. The exception is the
+gateways of ``ip nexthop`` objects, which a walk comes to after every
+device's routes. Four or more devices that are full already and have 64
+more such gateways each can use up the ``ARP_GW_PENDING_MAX`` of a walk.
+The new gateways after those stay unprotected until a route changes, and
+``no room for any of 256 new gateways`` is logged.
+
+**Memory.** A record is charged to the memory cgroup of whoever made the
+namespace. What is not to be had at once is asked for again without
+RTNL, so that nobody waits for the memory of one container, and the
+routes are walked a second time right after. When there is nothing left
+to reclaim either, the gateway stays unprotected and the next walk tries
+again, until there is memory. ``no memory for gateway`` is logged with
+the first gateway of the walk that went without. No process of the
+container is killed for a record.
+
+While ``arp_project_enable`` is 0 the routes are not followed at all and
+the lists show what they held when it went off. Turning it on again has
+the routes of each namespace it was turned on in walked, but no sooner
+after that namespace's last walk than a route change would, so turning
+it off and on over and over walks no more often than a stream of route
+changes does.
 
 A gateway whose last route goes away keeps its record, but it is no
 longer consulted and no longer listed. Routes come and go with the
@@ -775,19 +958,38 @@ link, and a gateway that comes back finds its protected address still
 there instead of learning it again, unguarded.
 
 Nothing judges the gateway's packets while its route is away or while
-``arp_project_enable`` is 0, so in that time a single request or reply
-from the gateway's address can move its ARP entry. When the route comes
-back, and for every routed gateway when protection is turned back on,
-an entry that holds neither the protected address nor an accepted
-further port is failed, and the next packet to the gateway asks for it
-again. A permanent or noarp entry is the administrator's and is left as
-it is.
+``arp_project_enable`` is 0, and while ``ignore_gw_update_by_request``
+or ``ignore_gw_update_by_reply`` is 0 what is refused reaches the table
+all the same. So in that time a single request or reply from the
+gateway's address can move its ARP entry. When the route comes back, and
+for every routed gateway when one of these settings goes back on, an
+entry that holds neither the protected address nor an accepted further
+port is failed, and the next packet to the gateway asks for it again.
+Turning ``arp_project_enable`` or ``ignore_gw_update_by_*`` back on does
+not wait for the next walk: the entries of the gateways that had a route
+at the last walk and have one at that moment are checked within about a
+second. One that had none at the last walk and got one back since, also
+while ``arp_project_enable`` was 0, is checked at the next walk, and so
+is one whose route comes back later. With a large table its entry can
+hold what it held for up to about 10 seconds until then. While
+``arp_project_enable`` is 0, no gateway's entry is failed because of a
+route change or an earlier change of a setting.
 
-A host that moved to another network can find a different router at
-the same gateway address, and the old protected address then never
-answers again. So a record whose route comes back is judged once on the
-link it came back on: when the first verdict after that finds the
-claimant answering and the old address silent, the claimant is taken
+A packet that was being handled at that moment can still write the entry
+afterwards, so the entries are looked at once more when all of those are
+done, a new gateway's included. That is why ``gateway entry held X while
+unguarded, dropped`` can come twice. A permanent or noarp entry is the
+administrator's and is left as it is. An ``extern_valid`` one is left
+too, and the whole link is asked for the gateway.
+
+A host that moved to another network can find a different router at the
+same gateway address, and the old protected address then never answers
+again. So a record whose route comes back is judged once on the link it
+came back on. That goes for a route that was gone and back between two
+walks as well, since the nexthops of each gateway are counted as they
+join and leave. As long as another nexthop of the device goes through
+the gateway, nothing changes. When the first verdict after that finds
+the claimant answering and the old address silent, the claimant is taken
 whatever ``allow_gw_hwaddr_change`` says. After a link flap the old
 address answers and keeps the gateway. The exception ends with that
 verdict, or as soon as the old address answers something this host
@@ -801,9 +1003,10 @@ answering, write ``clear_gw_hwaddr`` to learn the gateway afresh, which
 is the first-address race again.
 
 **Sizes.** Up to 64 routed gateways per device; a route through a 65th
-is left unprotected and logged. Up to 8 records of gateways that lost
-their routes; past that the oldest goes. Up to 8 further ports per
-gateway; past that one more port that proves itself is refused for
+is left unprotected and the device logged once. Up to 256 new gateways
+per walk; the rest wait for the next one. Up to 8 records of gateways
+that lost their routes; past that the oldest goes. Up to 8 further ports
+per gateway; past that one more port that proves itself is refused for
 ``ARP_VERIFY_HOLDOFF``, not blocked. Sixteen blocked addresses per
 network namespace, shared by its devices and gateways; past that the
 oldest entry of that namespace gives way, and the lists of other
@@ -818,13 +1021,18 @@ Source
 =============================  =====================================
 File                           Contents
 =============================  =====================================
-include/net/arp_project.h      version, log prefix, and what the FIB
-                               and the redirect path call
+include/net/arp_project.h      version, log prefix, and what the FIB,
+                               the nexthop code and the redirect path
+                               call
 net/ipv4/arp.c                 protection, verification, block list,
                                sysfs and /proc/net/arp_project
 net/ipv4/fib_semantics.c       ip_fib_for_each_gw(), the gateways of
                                a device's nexthops, and the calls to
-                               arp_gw_routes_changed()
+                               arp_gw_routes_changed(),
+                               arp_gw_nexthop_joined() and
+                               arp_gw_nexthop_left()
+net/ipv4/nexthop.c             the last two calls for ``ip nexthop``
+                               objects
 include/net/ip_fib.h           its declaration
 net/ipv4/route.c               the call to arp_gw_redirect_refused()
                                in __ip_do_redirect()
@@ -865,4 +1073,16 @@ ARP_GW_SYNC_DELAY         100ms  how long route changes gather
                                  before one sync
 ARP_GW_SYNC_GAP              1s  least time between two syncs of
                                  a namespace
+ARP_GW_SYNC_SHARE           500  how many times as long as its last
+                                 sync took a namespace other than
+                                 the host's waits for the next one
+ARP_GW_SYNC_GAP_MAX         10s  the most that wait can be
+ARP_GW_PENDING_MAX          256  new gateways one sync takes in
+ARP_GW_ASK_GAP               1s  from the first request for an
+                                 extern_valid entry to the second;
+                                 doubles with each one after
+ARP_GW_ASK_GAP_MAX           8s  the most that time grows to
+ARP_GW_ASK_TRIES              4  requests before giving up, with
+                                 nothing protected and the address
+                                 not blocked
 ======================  =======  ==================================
