@@ -204,8 +204,15 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
  * from the one init_net's lines take theirs from. However much they
  * log, the host's lines keep their budget; however many namespaces a
  * user makes, the site prints no more than one budget for all of them.
- * A namespace can still use up what the other namespaces get at a site.
- * Giving each its own would need a budget per site in every namespace.
+ *
+ * One namespace can log from many sites at once, though, so what the
+ * sites print for those namespaces also takes from arp_ns_rs, one total
+ * for all sites. It is five times a site's budget, more than the few
+ * sites a namespace reaches by writing its sysctls can use, so those
+ * alone do not keep the verdicts of the others out of the log. A
+ * namespace that sets out to can still use up what the other namespaces
+ * get, at a site or in total. Giving each its own would need a budget
+ * per site in every namespace.
  *
  * arp_ns_info_ratelimited() and arp_ns_warn_ratelimited() rate limit
  * init_net as pr_*_ratelimited() does. arp_ns_info() and arp_ns_warn()
@@ -224,7 +231,9 @@ static const char *arp_log_tag(const struct net *net);
  * the line is printed here, out of the shared budget like any other. A
  * count there is no room for is kept for the next time. What the shared
  * budget held back is still printed by ___ratelimit(), once an interval,
- * under a name that cannot be taken for a line about init_net.
+ * under a name that cannot be taken for a line about init_net. The
+ * budgets of the call sites in arp_ns_printk() work the same way, with
+ * arp_ns_rs behind them.
  */
 static bool arp_ns_ratelimit(struct ratelimit_state *rs,
 			     struct ratelimit_state *shared,
@@ -246,18 +255,24 @@ static bool arp_ns_ratelimit(struct ratelimit_state *rs,
 	return true;
 }
 
+static DEFINE_RATELIMIT_STATE(arp_ns_rs, DEFAULT_RATELIMIT_INTERVAL,
+			      5 * DEFAULT_RATELIMIT_BURST);
+
 #define arp_ns_printk(net, limit_init, fmt, ...)			\
 ({									\
 	static DEFINE_RATELIMIT_STATE(_init_rs,				\
 				      DEFAULT_RATELIMIT_INTERVAL,	\
 				      DEFAULT_RATELIMIT_BURST);		\
-	static DEFINE_RATELIMIT_STATE(_ns_rs,				\
-				      DEFAULT_RATELIMIT_INTERVAL,	\
-				      DEFAULT_RATELIMIT_BURST);		\
+	static struct ratelimit_state _ns_rs =				\
+		RATELIMIT_STATE_INIT_FLAGS(_ns_rs,			\
+					   DEFAULT_RATELIMIT_INTERVAL,	\
+					   DEFAULT_RATELIMIT_BURST,	\
+					   RATELIMIT_MSG_ON_RELEASE);	\
 									\
 	if (net_eq((net), &init_net) ?					\
 	    (!(limit_init) || __ratelimit(&_init_rs)) :			\
-	    __ratelimit(&_ns_rs))					\
+	    arp_ns_ratelimit(&_ns_rs, &arp_ns_rs, __func__,		\
+			     " in other namespaces"))			\
 		printk(fmt, ##__VA_ARGS__);				\
 })
 
