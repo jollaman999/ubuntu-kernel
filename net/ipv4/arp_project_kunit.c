@@ -70,6 +70,25 @@ static void arp_kt_sync_wait(struct kunit *test)
 			(unsigned long)(3 * ARP_GW_SYNC_GAP));
 }
 
+static void arp_kt_sync_gap(struct kunit *test)
+{
+	struct net *net = kunit_kzalloc(test, sizeof(*net), GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, net);
+
+	/* 500 times what the walk took, but from 1 to 10 seconds. */
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_gap(net, NSEC_PER_MSEC),
+			(unsigned long)HZ);
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_gap(net, 4 * NSEC_PER_MSEC),
+			(unsigned long)(2 * HZ));
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_gap(net, 100 * NSEC_PER_MSEC),
+			(unsigned long)(10 * HZ));
+
+	/* The host's own namespace does not wait for longer. */
+	KUNIT_EXPECT_EQ(test, arp_gw_sync_gap(&init_net, 100 * NSEC_PER_MSEC),
+			(unsigned long)HZ);
+}
+
 static void arp_kt_not_proven(struct kunit *test)
 {
 	struct arp_gw_cfg cfg = { .allow_multi = 1 };
@@ -329,6 +348,7 @@ static void arp_kt_names(struct kunit *test)
 static struct kunit_case arp_project_cases[] = {
 	KUNIT_CASE(arp_kt_times),
 	KUNIT_CASE(arp_kt_sync_wait),
+	KUNIT_CASE(arp_kt_sync_gap),
 	KUNIT_CASE(arp_kt_not_proven),
 	KUNIT_CASE(arp_kt_both_answer),
 	KUNIT_CASE(arp_kt_protected_silent),

@@ -122,6 +122,7 @@
 /* arp_project */
 #include <linux/kobject.h>
 #include <linux/memcontrol.h>
+#include <linux/sched/cputime.h>
 #include <linux/sched/mm.h>
 #include <net/ip_fib.h>
 #include <net/arp_project.h>
@@ -1049,11 +1050,11 @@ static bool arp_sha_matches_link(const struct sk_buff *skb,
  * arp_gw_routes_changed() whenever a nexthop joins or leaves a device,
  * and so does the nexthop notifier for "ip nexthop" objects; a work item
  * then walks the routes and brings every list in line, at most once
- * every ARP_GW_SYNC_DELAY. Records are only
- * made there, in process context under RTNL, so the receive path only
- * ever finds records that are already there and allocates nothing.
- * Routes are set by whoever administers the namespace, so nothing
- * arriving on the wire can make a list grow.
+ * every ARP_GW_SYNC_GAP. Records are only made there, in process context
+ * under RTNL, so the receive path only ever finds records that are
+ * already there and allocates nothing. Routes are set by whoever
+ * administers the namespace, so nothing arriving on the wire can make a
+ * list grow.
  *
  * A gateway whose last route goes away keeps its record, marked as no
  * longer routed and left out of every decision. Routes come and go with
@@ -1169,6 +1170,12 @@ struct arp_gw_rec {
 	 * see arp_gw_settle_late(). Used by the sync work only.
 	 */
 	bool			unsettled;
+
+	/*
+	 * Passed over by arp_gw_recheck_net() for want of a nexthop. The
+	 * next walk makes up for it if a route is back by then. Under RTNL.
+	 */
+	bool			passed;
 
 	/*
 	 * How many nexthops go through gw, under RTNL only. Each walk of
@@ -1894,8 +1901,15 @@ struct arp_gw_net {
 	 */
 	unsigned long		flags;
 
-	/* When the last walk of the routes started, see ARP_GW_SYNC_GAP. */
+	/*
+	 * When the last walk of the routes started, and how long after that
+	 * the next one may, see arp_gw_sync_gap(). The gap is only used by
+	 * the sync work, and so is when the records were last rechecked
+	 * without a walk, see arp_gw_recheck_early().
+	 */
 	unsigned long		synced_at;
+	unsigned long		sync_gap;
+	unsigned long		rechecked_at;
 
 	/* That walks leave gateways out has been logged, see arp_gw_stuck(). */
 	bool			stuck_logged;
@@ -1968,9 +1982,36 @@ static void arp_gw_proc_exit(struct net *net);
 #define ARP_GW_SYNC_GAP		HZ
 
 /*
- * How long from now until a walk may run: the least it is to wait, or
+ * One walk every ARP_GW_SYNC_GAP still holds RTNL for longer the larger
+ * the table is, and each further namespace adds its own. So one other
+ * than init_net also waits ARP_GW_SYNC_SHARE times as long as its last
+ * walk took, which leaves it that small a part of the time. That is more
+ * than ARP_GW_SYNC_GAP once a walk takes over 2 ms. Only its own walk
+ * counts, so no namespace waits for what another one does. A new gateway
+ * is not protected before the next walk, so past ARP_GW_SYNC_GAP_MAX
+ * nothing is added for a yet longer one.
+ *
+ * took is the CPU time of the walk, in ns. The walk never sleeps, and
+ * the time it was preempted for says how busy the host is, not how large
+ * the table.
+ */
+#define ARP_GW_SYNC_SHARE	500
+#define ARP_GW_SYNC_GAP_MAX	(10 * HZ)
+
+static unsigned long arp_gw_sync_gap(const struct net *net, u64 took)
+{
+	if (net_eq(net, &init_net))
+		return ARP_GW_SYNC_GAP;
+
+	return clamp(nsecs_to_jiffies(took * ARP_GW_SYNC_SHARE),
+		     ARP_GW_SYNC_GAP, ARP_GW_SYNC_GAP_MAX);
+}
+
+/*
+ * How long from now to queue the sync work: the least it is to wait, or
  * until ARP_GW_SYNC_GAP after the walk that started at synced_at when
- * that is later.
+ * that is later. A namespace whose gap is longer than that has the work
+ * wait for the rest of it when it runs, see arp_gw_sync_work().
  */
 static unsigned long arp_gw_sync_wait(unsigned long synced_at,
 				      unsigned long least)
@@ -1983,10 +2024,11 @@ static unsigned long arp_gw_sync_wait(unsigned long synced_at,
 
 /*
  * Have the records of the namespace brought in line with its routes
- * ARP_GW_SYNC_DELAY from now, or ARP_GW_SYNC_GAP after the last walk
- * when that is later. queue_delayed_work() leaves a work that is
- * already pending alone, so a change arriving while one is queued is
- * taken in by that one rather than adding a walk of its own.
+ * ARP_GW_SYNC_DELAY from now, or the gap of the namespace after the last
+ * walk when that is later, see arp_gw_sync_gap(). queue_delayed_work()
+ * leaves a work that is already pending alone, so a change arriving while
+ * one is queued is taken in by that one rather than adding a walk of its
+ * own.
  *
  * With arp_project_enable off the records decide nothing, so the routes
  * are not followed at all and the lists only show what they held when
@@ -2072,12 +2114,17 @@ void arp_gw_nexthop_left(const struct fib_nh_common *nhc)
  * packets are judged, but what is refused reaches the table all the same,
  * see arp_gw_ignore_changed().
  *
- * Right away is still no sooner than ARP_GW_SYNC_GAP after the last
- * walk, as for a route change: whoever runs the namespace could
+ * Right away is still no sooner than the gap of the namespace after the
+ * last walk, as for a route change: whoever runs the namespace could
  * otherwise turn the setting off and on over and over and have a walk
- * under RTNL for each time. A walk already queued is at most
- * ARP_GW_SYNC_GAP away and does the recheck when it runs, so it is left
- * where it is.
+ * under RTNL for each time. That can be ARP_GW_SYNC_GAP_MAX, too long to
+ * leave an entry where a claimant put it. So the records that are there
+ * are rechecked ahead of the walk, which takes no look at the routes. The
+ * walk settles the entries of the records it brings in line itself, so it
+ * does not look at all of them once more: that could be long after the
+ * setting was turned off again. A walk already queued may be further away
+ * than the recheck, so the work is moved forward. That puts no walk off,
+ * as none is ever queued for sooner than this.
  *
  * Callers either walk net_namespace_list under net_rwsem, which a
  * namespace is only on between the end of its pernet init and the start
@@ -2097,9 +2144,11 @@ static void arp_gw_net_recheck(struct net *net)
 	 * before the bit is.
 	 */
 	smp_mb__before_atomic();
-	set_bit(ARP_GW_NET_RECHECK, &agn->flags);
-	schedule_delayed_work(&agn->sync_work,
-			      arp_gw_sync_wait(READ_ONCE(agn->synced_at), 0));
+	/* Already set, the work is due for it. */
+	if (!test_and_set_bit(ARP_GW_NET_RECHECK, &agn->flags))
+		mod_delayed_work(system_percpu_wq, &agn->sync_work,
+				 arp_gw_sync_wait(READ_ONCE(agn->synced_at),
+						  0));
 }
 
 /*
@@ -2267,9 +2316,11 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 
 		rec->seen = true;
 		rec->nexthops++;
-		if (!rec->routed) {
+		if (!rec->routed)
 			arp_gw_rejoin(rec);
+		if (!rec->routed || rec->passed) {
 			WRITE_ONCE(rec->routed, true);
+			rec->passed = false;
 			arp_gw_unsettled(dev, rec);
 			arp_gw_recheck_entry(dev, rec);
 		}
@@ -2688,7 +2739,13 @@ static void arp_gw_sync_net(struct net *net, struct arp_gw_walk *walk)
 	}
 }
 
-/* Every routed record of the namespace, see arp_gw_net_recheck(). */
+/*
+ * Every routed record of the namespace, see arp_gw_net_recheck(). Ahead of
+ * a walk that can include one whose last nexthop has left since the walk
+ * before. Its address may be another host's by now, with an entry that is
+ * right, so it is passed over, and left to the walk in case a route
+ * through it comes back.
+ */
 static void arp_gw_recheck_net(struct net *net)
 {
 	struct net_device *dev;
@@ -2702,9 +2759,11 @@ static void arp_gw_recheck_net(struct net *net)
 		if (!gd)
 			continue;
 		list_for_each_entry(rec, &gd->recs, list)
-			if (rec->routed) {
+			if (rec->routed && rec->nexthops) {
 				arp_gw_unsettled(dev, rec);
 				arp_gw_recheck_entry(dev, rec);
+			} else if (rec->routed) {
+				rec->passed = true;
 			}
 	}
 }
@@ -2756,19 +2815,59 @@ static void arp_gw_settle_late(struct net *net)
 	rcu_read_unlock();
 }
 
-/* Walk the routes of the namespace once and bring its records in line. */
-static void arp_gw_walk_routes(struct arp_gw_net *agn,
-			       struct arp_gw_walk *walk)
+/*
+ * Walk the routes of the namespace once and bring its records in line.
+ * Returns the CPU time that took with RTNL held, see arp_gw_sync_gap().
+ */
+static u64 arp_gw_walk_routes(struct arp_gw_net *agn,
+			      struct arp_gw_walk *walk)
 {
+	u64 start, took;
+
 	rtnl_lock();
+	start = task_sched_runtime(current);
 	WRITE_ONCE(agn->synced_at, arp_stamp());
 	arp_gw_sync_net(agn->net, walk);
+	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
+		arp_gw_recheck_net(agn->net);
+	took = task_sched_runtime(current) - start;
+	rtnl_unlock();
+
+	if (test_and_clear_bit(ARP_GW_NET_UNSETTLED, &agn->flags))
+		arp_gw_settle_late(agn->net);
+
+	return took;
+}
+
+/*
+ * The next walk is not due yet. If arp_gw_net_recheck() asked for it, look
+ * at the entries of the gateways there are records of now, at most once
+ * every ARP_GW_SYNC_GAP and as long after a walk. Returns how long the
+ * work can wait, up to next.
+ */
+static unsigned long arp_gw_recheck_early(struct arp_gw_net *agn,
+					  unsigned long next)
+{
+	unsigned long wait;
+
+	if (!test_bit(ARP_GW_NET_RECHECK, &agn->flags))
+		return next;
+
+	wait = arp_gw_sync_wait(agn->synced_at, 0);
+	wait = arp_gw_sync_wait(agn->rechecked_at, wait);
+	if (wait)
+		return min(wait, next);
+
+	rtnl_lock();
+	agn->rechecked_at = arp_stamp();
 	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
 		arp_gw_recheck_net(agn->net);
 	rtnl_unlock();
 
 	if (test_and_clear_bit(ARP_GW_NET_UNSETTLED, &agn->flags))
 		arp_gw_settle_late(agn->net);
+
+	return next;
 }
 
 static void arp_gw_sync_work(struct work_struct *work)
@@ -2780,14 +2879,28 @@ static void arp_gw_sync_work(struct work_struct *work)
 	};
 	struct arp_gw_rec *rec, *tmp;
 	struct mem_cgroup *old_memcg;
+	unsigned long next;
+	u64 took;
+
+	/*
+	 * Whatever queued the work, and however early, the walks of a
+	 * namespace stay as far apart as arp_gw_sync_gap() says.
+	 */
+	if (arp_within(agn->synced_at, agn->sync_gap)) {
+		next = arp_after(agn->synced_at, agn->sync_gap) - jiffies;
+		schedule_delayed_work(&agn->sync_work,
+				      arp_gw_recheck_early(agn, next));
+		return;
+	}
 
 	old_memcg = set_active_memcg(agn->memcg);
-	arp_gw_walk_routes(agn, &walk);
+	took = arp_gw_walk_routes(agn, &walk);
 	if (walk.want) {
 		arp_gw_spare_fill(&walk);
-		arp_gw_walk_routes(agn, &walk);
+		took += arp_gw_walk_routes(agn, &walk);
 	}
 	set_active_memcg(old_memcg);
+	agn->sync_gap = arp_gw_sync_gap(agn->net, took);
 
 	list_for_each_entry_safe(rec, tmp, &walk.spare, list)
 		kfree(rec);
