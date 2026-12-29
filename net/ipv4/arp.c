@@ -1896,7 +1896,8 @@ struct arp_gw_net {
 	struct arp_attacker	attackers[ARP_ATTACKER_SLOTS];
 
 	/*
-	 * ARP_GW_NET_RECHECK: see arp_gw_net_recheck()
+	 * ARP_GW_NET_RECHECK, ARP_GW_NET_RECHECK_REQUEST and
+	 *	ARP_GW_NET_RECHECK_REPLY: see arp_gw_net_recheck()
 	 * ARP_GW_NET_UNSETTLED: see arp_gw_settle_late()
 	 */
 	unsigned long		flags;
@@ -1932,6 +1933,12 @@ struct arp_gw_net {
 
 #define ARP_GW_NET_RECHECK	0
 #define ARP_GW_NET_UNSETTLED	1
+#define ARP_GW_NET_RECHECK_REQUEST	2
+#define ARP_GW_NET_RECHECK_REPLY	3
+
+#define ARP_GW_NET_RECHECK_ANY	(BIT(ARP_GW_NET_RECHECK) |		\
+				 BIT(ARP_GW_NET_RECHECK_REQUEST) |	\
+				 BIT(ARP_GW_NET_RECHECK_REPLY))
 
 static unsigned int arp_gw_net_id __read_mostly;
 
@@ -2112,7 +2119,7 @@ void arp_gw_nexthop_left(const struct fib_nh_common *nhc)
  * protected address meanwhile, see arp_gw_recheck_entry(). The same goes
  * for ignore_gw_update_by_request and _by_reply: while one is off the
  * packets are judged, but what is refused reaches the table all the same,
- * see arp_gw_ignore_changed().
+ * see arp_gw_by_request_changed().
  *
  * Right away is still no sooner than the gap of the namespace after the
  * last walk, as for a route change: whoever runs the namespace could
@@ -2126,6 +2133,12 @@ void arp_gw_nexthop_left(const struct fib_nh_common *nhc)
  * than the recheck, so the work is moved forward. That puts no walk off,
  * as none is ever queued for sooner than this.
  *
+ * bit is the one of the setting: ARP_GW_NET_RECHECK for
+ * arp_project_enable, ARP_GW_NET_RECHECK_REQUEST and _REPLY for the other
+ * two. The setting can be off again by the time the recheck is made, and
+ * what the entries hold then is not to be undone, see
+ * arp_gw_recheck_due() and arp_gw_recheck_entry().
+ *
  * Callers either walk net_namespace_list under net_rwsem, which a
  * namespace is only on between the end of its pernet init and the start
  * of its teardown (setup_net() and cleanup_net() in
@@ -2133,7 +2146,7 @@ void arp_gw_nexthop_left(const struct fib_nh_common *nhc)
  * is gone before its exit runs. Either way this never queues the work of
  * a namespace whose exit has already disabled it.
  */
-static void arp_gw_net_recheck(struct net *net)
+static void arp_gw_net_recheck(struct net *net, int bit)
 {
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
@@ -2145,7 +2158,7 @@ static void arp_gw_net_recheck(struct net *net)
 	 */
 	smp_mb__before_atomic();
 	/* Already set, the work is due for it. */
-	if (!test_and_set_bit(ARP_GW_NET_RECHECK, &agn->flags))
+	if (!test_and_set_bit(bit, &agn->flags))
 		mod_delayed_work(system_percpu_wq, &agn->sync_work,
 				 arp_gw_sync_wait(READ_ONCE(agn->synced_at),
 						  0));
@@ -2455,9 +2468,12 @@ static bool arp_gw_make(const struct arp_gw_pending *p,
 	 * Only now, with the record there to keep the next claim off the
 	 * table. Failed any earlier, the entry could be written again in
 	 * between. A packet that was past arp_gw_check() before the record
-	 * was there can still write it, see arp_gw_settle_late().
+	 * was there can still write it, see arp_gw_settle_late(). With
+	 * arp_project_enable off by now it is left alone, as in
+	 * arp_gw_recheck_entry().
 	 */
-	arp_gw_fail_entry(dev, gw);
+	if (ARP_CFG(dev_net(dev), enable))
+		arp_gw_fail_entry(dev, gw);
 	return true;
 }
 
@@ -2598,6 +2614,11 @@ static bool arp_gw_settle_entry(struct net_device *dev,
  * stays where the claimant put it once protection is back, since nothing
  * judges an entry, only the packets that would change it. Callers hold
  * RTNL or rcu_read_lock().
+ *
+ * With arp_project_enable off by now the entry is left alone, whoever
+ * wrote it. Turning that on has every gateway looked at again: the work
+ * finds the bit set only after the setting is on, so none is missed for
+ * having been passed over here.
  */
 static void arp_gw_recheck_entry(struct net_device *dev,
 				 struct arp_gw_rec *rec)
@@ -2606,6 +2627,9 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 	struct neighbour *n;
 
 	arp_gw_note_asked(dev, rec);
+
+	if (!ARP_CFG(dev_net(dev), enable))
+		return;
 
 	n = ipv4_neigh_lookup(dev, &rec->gw);
 	if (!n)
@@ -2816,6 +2840,27 @@ static void arp_gw_settle_late(struct net *net)
 }
 
 /*
+ * Take what arp_gw_net_recheck() asked for, and return whether the recheck
+ * is still to be made. One for ignore_gw_update_by_request or _by_reply is
+ * not once that is off again: the packets it lets through to the table
+ * would have their entry failed. arp_project_enable is looked at for each
+ * entry, see arp_gw_recheck_entry().
+ */
+static bool arp_gw_recheck_due(struct arp_gw_net *agn)
+{
+	bool due = test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags);
+
+	if (test_and_clear_bit(ARP_GW_NET_RECHECK_REQUEST, &agn->flags) &&
+	    READ_ONCE(agn->cfg.ignore_by_request))
+		due = true;
+	if (test_and_clear_bit(ARP_GW_NET_RECHECK_REPLY, &agn->flags) &&
+	    READ_ONCE(agn->cfg.ignore_by_reply))
+		due = true;
+
+	return due;
+}
+
+/*
  * Walk the routes of the namespace once and bring its records in line.
  * Returns the CPU time that took with RTNL held, see arp_gw_sync_gap().
  */
@@ -2828,7 +2873,7 @@ static u64 arp_gw_walk_routes(struct arp_gw_net *agn,
 	start = task_sched_runtime(current);
 	WRITE_ONCE(agn->synced_at, arp_stamp());
 	arp_gw_sync_net(agn->net, walk);
-	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
+	if (arp_gw_recheck_due(agn))
 		arp_gw_recheck_net(agn->net);
 	took = task_sched_runtime(current) - start;
 	rtnl_unlock();
@@ -2850,7 +2895,7 @@ static unsigned long arp_gw_recheck_early(struct arp_gw_net *agn,
 {
 	unsigned long wait;
 
-	if (!test_bit(ARP_GW_NET_RECHECK, &agn->flags))
+	if (!(READ_ONCE(agn->flags) & ARP_GW_NET_RECHECK_ANY))
 		return next;
 
 	wait = arp_gw_sync_wait(agn->synced_at, 0);
@@ -2860,7 +2905,7 @@ static unsigned long arp_gw_recheck_early(struct arp_gw_net *agn,
 
 	rtnl_lock();
 	agn->rechecked_at = arp_stamp();
-	if (test_and_clear_bit(ARP_GW_NET_RECHECK, &agn->flags))
+	if (arp_gw_recheck_due(agn))
 		arp_gw_recheck_net(agn->net);
 	rtnl_unlock();
 
@@ -5846,17 +5891,23 @@ static DEFINE_MUTEX(arp_cfg_mutex);
 static void arp_gw_enable_changed(struct net *net, int val)
 {
 	if (val)
-		arp_gw_net_recheck(net);
+		arp_gw_net_recheck(net, ARP_GW_NET_RECHECK);
 }
 
 /*
  * With arp_project_enable off nothing keeps the table from moving again,
  * and turning that on does the recheck.
  */
-static void arp_gw_ignore_changed(struct net *net, int val)
+static void arp_gw_by_request_changed(struct net *net, int val)
 {
 	if (val && ARP_CFG(net, enable))
-		arp_gw_net_recheck(net);
+		arp_gw_net_recheck(net, ARP_GW_NET_RECHECK_REQUEST);
+}
+
+static void arp_gw_by_reply_changed(struct net *net, int val)
+{
+	if (val && ARP_CFG(net, enable))
+		arp_gw_net_recheck(net, ARP_GW_NET_RECHECK_REPLY);
 }
 
 static void arp_gw_allow_multi_changed(struct net *net, int val)
@@ -5951,9 +6002,9 @@ static struct kobj_attribute name##_attr = __ATTR_RW(name)
 ARP_PROJECT_FLAG_ATTR_HOOK(arp_project_enable, enable, arp_gw_enable_changed);
 ARP_PROJECT_FLAG_ATTR(print_arp_info, print_info);
 ARP_PROJECT_FLAG_ATTR_HOOK(ignore_gw_update_by_request, ignore_by_request,
-			   arp_gw_ignore_changed);
+			   arp_gw_by_request_changed);
 ARP_PROJECT_FLAG_ATTR_HOOK(ignore_gw_update_by_reply, ignore_by_reply,
-			   arp_gw_ignore_changed);
+			   arp_gw_by_reply_changed);
 ARP_PROJECT_FLAG_ATTR(ignore_proxy_arp, ignore_proxy);
 ARP_PROJECT_FLAG_ATTR(ignore_gw_redirect, ignore_redirect);
 
@@ -6296,9 +6347,10 @@ static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 			    agn->net->ns.inum);
 		if (field == &agn->cfg.enable)
 			arp_gw_enable_changed(agn->net, val);
-		else if (field == &agn->cfg.ignore_by_request ||
-			 field == &agn->cfg.ignore_by_reply)
-			arp_gw_ignore_changed(agn->net, val);
+		else if (field == &agn->cfg.ignore_by_request)
+			arp_gw_by_request_changed(agn->net, val);
+		else if (field == &agn->cfg.ignore_by_reply)
+			arp_gw_by_reply_changed(agn->net, val);
 		else if (field == &agn->cfg.allow_multi)
 			arp_gw_allow_multi_changed(agn->net, val);
 	}
