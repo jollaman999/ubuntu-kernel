@@ -1166,7 +1166,14 @@ struct arp_gw_rec {
 	spinlock_t	lock;
 
 	/*
-	 * Everything the record knows about a gateway, grouped so that
+	 * When this host last asked the whole link who the gateway is.
+	 * arp_solicit() writes it without the lock, so it is kept out of
+	 * the group below, whose memset() would race with that.
+	 */
+	unsigned long	asked_at;
+
+	/*
+	 * Everything else the record knows about a gateway, grouped so that
 	 * __arp_gw_reset() can clear it in one go without reaching the
 	 * lock. The members are still named directly.
 	 */
@@ -1178,13 +1185,9 @@ struct arp_gw_rec {
 	unsigned char	protected_hwaddr[MAX_ADDR_LEN];
 
 	/*
-	 * When this host last asked the whole link who the gateway is, and
-	 * when and whom it last asked alone. asked_at is written by
-	 * arp_solicit() without the lock; a torn read only costs one answer
-	 * being taken as unasked. The pair asked_one_* is written under the
-	 * lock, so the time never goes with half of another address.
+	 * When and whom this host last asked alone. Written under the lock,
+	 * so the time never goes with half of another address.
 	 */
-	unsigned long	asked_at;
 	unsigned long	asked_one_at;
 	unsigned char	asked_one_hwaddr[MAX_ADDR_LEN];
 
@@ -1530,10 +1533,12 @@ static const char *arp_gw_verdict_name(enum arp_gw_verdict verdict)
 
 /*
  * Forget everything the record holds. The lock is outside the group, so
- * it survives. Callers hold rec->lock.
+ * it survives. Callers hold rec->lock, which arp_solicit() does not when
+ * it writes asked_at.
  */
 static void __arp_gw_reset(struct arp_gw_rec *rec)
 {
+	WRITE_ONCE(rec->asked_at, 0);
 	memset(&rec->state, 0, sizeof(rec->state));
 }
 
