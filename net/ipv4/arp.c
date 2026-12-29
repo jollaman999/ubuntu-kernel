@@ -211,15 +211,19 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
  * all sites.
  *
  * arp_ns_info_verdict() and arp_ns_warn_verdict() leave that total out.
- * They are for what a verification ended in and for a change to what is
- * protected or blocked: a gateway left without a record, an address
- * dropped from the ports or the block list. One namespace filling five
- * sites uses up the total, and the others would be attacked without a
- * word in the log. The lines stay bounded without it: there are fewer
- * than twenty such sites, each printing at most ten lines and one saying
- * how many it held back in five seconds, whatever the namespaces do. A
- * line that a single packet or a write can cause again and again does
+ * They are for what arp_project did about a gateway: a verification it
+ * opened and what that ended in, a change to what is protected or
+ * blocked, a gateway left without a record, an entry it threw out of the
+ * ARP table. One namespace filling five sites uses up the total, and the
+ * others would be attacked without a word in the log. A line about a
+ * packet that was only refused, or about a setting that was written, does
  * not belong there.
+ *
+ * Whoever runs a namespace can bring those about as well, over and over,
+ * on links of its own. What bounds the lines is not that they are rare
+ * but that there are fewer than thirty such sites, each printing at most
+ * ten lines and one saying how many it held back in five seconds,
+ * whatever the namespaces do.
  *
  * A namespace can still use up what the other namespaces get at a site.
  * Giving each its own would need a budget per site in every namespace.
@@ -2285,7 +2289,7 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 		return;
 
 	if (arp_gw_settle_entry(dev, rec, n, ha))
-		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
+		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry held %*phC while unguarded, dropped"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, ha,
@@ -3831,7 +3835,7 @@ static bool arp_gw_check(struct sk_buff *skb, struct net_device *dev,
 		*settle = true;
 		break;
 	case ARP_GW_PROBING:
-		arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
+		arp_ns_info_verdict(dev_net(dev), ARP_PROJECT
 			"%s: %*phC is claiming the gateway, probing both"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, sha,
@@ -3954,7 +3958,7 @@ static void arp_gw_settle_learnt(struct net_device *dev, __be32 gw,
 	rcu_read_lock();
 	rec = arp_gw_find(dev, gw);
 	if (rec && arp_gw_settle_entry(dev, rec, n, ha))
-		arp_ns_warn_ratelimited(dev_net(dev), ARP_PROJECT
+		arp_ns_warn_verdict(dev_net(dev), ARP_PROJECT
 			"%s: gateway entry took %*phC as its protection moved on, dropped"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, ha,
