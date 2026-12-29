@@ -2183,6 +2183,44 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 }
 
 /*
+ * This host may have asked for the gateway before its record was there,
+ * or routed, for arp_gw_asked() to note it on: whatever adds a route
+ * often sends through it at once, and the record comes ARP_GW_SYNC_DELAY
+ * later. The answer would then be refused as unasked and the gateway not
+ * learnt until the next request, a retrans_time later. An entry that is
+ * still incomplete says the host asked, and when: its updated is the time
+ * of the first request, and any later one only came after that. The time
+ * is noted as it was, so an answer is taken for no longer than if the
+ * record had been there. With app_solicit set the first requests only go
+ * to a daemon in user space, so nothing is noted then.
+ *
+ * Called once the record is where arp_gw_asked() finds it. A request
+ * whose arp_solicit() looked before that had made the entry incomplete
+ * by then, under n->lock. One noted since is newer and stays, also when
+ * arp_gw_settle_late() comes here again. Callers hold RTNL or
+ * rcu_read_lock().
+ */
+static void arp_gw_note_asked(struct net_device *dev, struct arp_gw_rec *rec)
+{
+	struct neighbour *n = ipv4_neigh_lookup(dev, &rec->gw);
+	unsigned long old = READ_ONCE(rec->asked_at);
+	unsigned long asked = 0;
+
+	if (!n)
+		return;
+
+	read_lock_bh(&n->lock);
+	if ((n->nud_state & NUD_INCOMPLETE) &&
+	    !NEIGH_VAR(n->parms, APP_PROBES))
+		asked = n->updated ?: 1;
+	read_unlock_bh(&n->lock);
+	neigh_release(n);
+
+	if (asked && !arp_within(old, jiffies - asked))
+		cmpxchg(&rec->asked_at, old, asked);
+}
+
+/*
  * Make the record of a gateway the walk found without one, unless the
  * device already has ARP_GW_ROUTED_MAX gateways routed. Callers hold
  * RTNL.
@@ -2226,6 +2264,7 @@ static void arp_gw_make(struct net_device *dev, __be32 gw,
 	rec->routed = true;
 	list_add_tail_rcu(&rec->list, &gd->recs);
 	arp_gw_unsettled(dev, rec);
+	arp_gw_note_asked(dev, rec);
 
 	/*
 	 * Only now, with the record there to keep the next claim off the
@@ -2372,6 +2411,8 @@ static void arp_gw_recheck_entry(struct net_device *dev,
 {
 	unsigned char ha[MAX_ADDR_LEN];
 	struct neighbour *n;
+
+	arp_gw_note_asked(dev, rec);
 
 	n = ipv4_neigh_lookup(dev, &rec->gw);
 	if (!n)
