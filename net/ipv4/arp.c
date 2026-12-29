@@ -3428,6 +3428,34 @@ out:
 }
 
 /*
+ * A request held for proxy_delay goes through arp_process() a second time
+ * when it is answered. It is judged again, as the table must not take it
+ * then either, but it is still one packet. What was done for it the first
+ * time is noted with these in the flags of its neighbour_cb, which
+ * arp_rcv() clears and pneigh_enqueue() only adds LOCALLY_ENQUEUED to.
+ * The route lookup in between writes the flags of IPCB(skb), which lie
+ * past the end of neighbour_cb. The bits start from the top, away from
+ * LOCALLY_ENQUEUED.
+ */
+#define ARP_SKB_REFUSED		BIT(31)	/* counted in ArpGwRefused */
+#define ARP_SKB_BLOCKED		BIT(30)	/* counted in ArpGwBlocked */
+
+/*
+ * Whether what, one of the above, is still to be done for skb. It is
+ * taken as done from then on. That is not the same as whether this is the
+ * first pass: the settings, the records and the block list can change in
+ * between, and a packet let through then can be refused now.
+ */
+static bool arp_skb_once(struct sk_buff *skb, unsigned int what)
+{
+	if (NEIGH_CB(skb)->flags & what)
+		return false;
+
+	NEIGH_CB(skb)->flags |= what;
+	return true;
+}
+
+/*
  * arp_project
  *
  * A request asking for the gateway's address, sent from the address the
@@ -3688,7 +3716,7 @@ static void arp_gw_verify_work(struct work_struct *work)
  * from the gateway's address and the verdict let it through, see
  * arp_gw_settle_learnt().
  */
-static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
+static bool arp_gw_check(struct sk_buff *skb, struct net_device *dev,
 			 __be16 ar_op, __be32 sip, __be32 tip,
 			 unsigned char *sha, unsigned char *tha,
 			 bool print_info, bool *settle)
@@ -3703,7 +3731,6 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	bool asks_for_gw;
 	bool deny = false;
 	__be32 gw = sip;
-	bool again;
 
 	/* Only a packet from a gateway, or a request for one, is looked at. */
 	rec = arp_gw_find(dev, sip);
@@ -3717,13 +3744,6 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 			dev->addr_len, sha, arp_log_tag(dev_net(dev)));
 
 	trusted = arp_sha_matches_link(skb, sha);
-
-	/*
-	 * A request held for proxy_delay comes through here a second time
-	 * when it is answered. It is judged again, the table must not take
-	 * it now either, but it is still the one packet the counters have.
-	 */
-	again = NEIGH_CB(skb)->flags & LOCALLY_ENQUEUED;
 
 	/*
 	 * A reply addressed to this host is what an answer to the unicast
@@ -3748,7 +3768,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	if (arp_is_attacker(dev, sha)) {
 		if (!arp_gw_is_protected(dev, sha)) {
 			trace_arp_gw_verdict(dev, gw, sha, "BLOCKED");
-			if (!again)
+			if (arp_skb_once(skb, ARP_SKB_BLOCKED))
 				arp_gw_count(dev, LINUX_MIB_ARPGWBLOCKED);
 			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: %*phC was detected as an attacker!"
@@ -3891,7 +3911,7 @@ decided:
 	if (!deny)
 		return false;
 
-	if (!again)
+	if (arp_skb_once(skb, ARP_SKB_REFUSED))
 		arp_gw_count(dev, LINUX_MIB_ARPGWREFUSED);
 
 	return is_reply ? ARP_CFG(dev_net(dev), ignore_by_reply) :
