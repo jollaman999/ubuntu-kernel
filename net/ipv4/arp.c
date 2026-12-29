@@ -215,6 +215,37 @@ static struct arp_gw_cfg *arp_cfg(const struct net *net);
  */
 static const char *arp_log_tag(const struct net *net);
 
+/*
+ * ___ratelimit() for a line about a namespace other than init_net, which
+ * takes from rs and from the budget shared behind it. ___ratelimit()
+ * prints how many lines rs held back past every budget, so with one rs
+ * in each namespace that is a line from each of them, however many a
+ * user makes. rs has RATELIMIT_MSG_ON_RELEASE set to keep it quiet, and
+ * the line is printed here, out of the shared budget like any other. A
+ * count there is no room for is kept for the next time. What the shared
+ * budget held back is still printed by ___ratelimit(), once an interval,
+ * under a name that cannot be taken for a line about init_net.
+ */
+static bool arp_ns_ratelimit(struct ratelimit_state *rs,
+			     struct ratelimit_state *shared,
+			     const char *func, const char *tag)
+{
+	static const char others[] = "arp_project: other namespaces";
+	int missed;
+
+	if (!___ratelimit(rs, func) || !___ratelimit(shared, others))
+		return false;
+
+	if (ratelimit_state_get_miss(rs) && ___ratelimit(shared, others)) {
+		missed = ratelimit_state_reset_miss(rs);
+		if (missed)
+			pr_warn(ARP_PROJECT "%s: %d callbacks suppressed%s\n",
+				func, missed, tag);
+	}
+
+	return true;
+}
+
 #define arp_ns_printk(net, limit_init, fmt, ...)			\
 ({									\
 	static DEFINE_RATELIMIT_STATE(_init_rs,				\
@@ -495,7 +526,8 @@ static void arp_print_info(struct net_device *dev, struct arphdr *arp,
  * log. The namespaces other than init_net also take from arp_print_rs,
  * which they share, so that many namespaces cannot fill the log between
  * them; it is larger than one namespace's, so a single namespace cannot
- * use it up.
+ * use it up. The lines saying how many packets were left out are taken
+ * from it as well, see arp_ns_ratelimit().
  */
 #define ARP_PRINT_INTERVAL	(5 * HZ)
 #define ARP_PRINT_BURST		10
@@ -1789,10 +1821,11 @@ static bool arp_print_ok(const struct net *net)
 {
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
-	if (!__ratelimit(&agn->print_rs))
-		return false;
+	if (net_eq(net, &init_net))
+		return __ratelimit(&agn->print_rs);
 
-	return net_eq(net, &init_net) || __ratelimit(&arp_print_rs);
+	return arp_ns_ratelimit(&agn->print_rs, &arp_print_rs, __func__,
+				agn->log_tag);
 }
 
 static int arp_gw_sysctl_init(struct net *net, struct arp_gw_net *agn);
@@ -2412,11 +2445,13 @@ static int __net_init arp_gw_net_init(struct net *net)
 	spin_lock_init(&agn->attacker_lock);
 	agn->nh_nb.notifier_call = arp_gw_nexthop_event;
 	agn->memcg = get_mem_cgroup_from_current();
-	if (!net_eq(net, &init_net))
-		snprintf(agn->log_tag, sizeof(agn->log_tag),
-			 " in namespace %u", net->ns.inum);
 	ratelimit_state_init(&agn->print_rs, ARP_PRINT_INTERVAL,
 			     ARP_PRINT_BURST);
+	if (!net_eq(net, &init_net)) {
+		snprintf(agn->log_tag, sizeof(agn->log_tag),
+			 " in namespace %u", net->ns.inum);
+		ratelimit_set_flags(&agn->print_rs, RATELIMIT_MSG_ON_RELEASE);
+	}
 
 	/*
 	 * A namespace starts out with what /sys/kernel/arp_project shows.
