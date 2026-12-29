@@ -1962,7 +1962,12 @@ static void arp_gw_net_recheck(struct net *net)
 {
 	struct arp_gw_net *agn = net_generic(net, arp_gw_net_id);
 
-	/* The work that finds the bit set must find the setting on as well. */
+	/*
+	 * A packet that begins after the grace period in arp_gw_settle_late()
+	 * must find the setting on. The work waits for that grace period
+	 * once it has found the bit set, so the setting has to be out
+	 * before the bit is.
+	 */
 	smp_mb__before_atomic();
 	set_bit(ARP_GW_NET_RECHECK, &agn->flags);
 	schedule_delayed_work(&agn->sync_work,
