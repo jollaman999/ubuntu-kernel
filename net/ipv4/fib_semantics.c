@@ -263,6 +263,8 @@ void fib_release_info(struct fib_info *fi)
 				if (!nexthop_nh->fib_nh_dev)
 					continue;
 				hlist_del_rcu(&nexthop_nh->nh_hash);
+				/* arp_project */
+				arp_gw_nexthop_left(&nexthop_nh->nh_common);
 			} endfor_nexthops(fi)
 			arp_gw_routes_changed(fi->fib_net);	/* arp_project */
 		}
@@ -1619,6 +1621,8 @@ link_it:
 				continue;
 			head = fib_nh_head(nexthop_nh->fib_nh_dev);
 			hlist_add_head_rcu(&nexthop_nh->nh_hash, head);
+			/* arp_project */
+			arp_gw_nexthop_joined(&nexthop_nh->nh_common);
 		} endfor_nexthops(fi)
 		arp_gw_routes_changed(net);	/* arp_project */
 	}

@@ -15,6 +15,7 @@
 #define ARP_PROJECT		"arp_project: "
 #define ARP_PROJECT_VERSION	"4.3"
 
+struct fib_nh_common;
 struct net;
 struct net_device;
 
@@ -34,6 +35,14 @@ void arp_gw_dev_free(struct arp_gw_dev *gd);
  * routes. Any context.
  */
 void arp_gw_routes_changed(struct net *net);
+
+/*
+ * Called beside it for every nexthop that joins or leaves, one of a route
+ * or one made with "ip nexthop". A new one is reported before the one it
+ * replaces. Callers hold RTNL.
+ */
+void arp_gw_nexthop_joined(const struct fib_nh_common *nhc);
+void arp_gw_nexthop_left(const struct fib_nh_common *nhc);
 
 /*
  * Called from __ip_do_redirect() before an ICMP redirect is taken. True

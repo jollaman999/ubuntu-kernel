@@ -10,6 +10,7 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <net/arp.h>
+#include <net/arp_project.h>
 #include <net/ip6_route.h>
 #include <net/lwtunnel.h>
 #include <net/ndisc.h>
@@ -2223,6 +2224,9 @@ static bool __must_check remove_nexthop(struct net *net, struct nexthop *nh,
 	/* remove from the tree */
 	rb_erase(&nh->rb_node, &net->nexthop.rb_root);
 
+	if (!nh->is_group)	/* arp_project */
+		arp_gw_nexthop_left(&rtnl_dereference(nh->nh_info)->fib_nhc);
+
 	if (nlinfo)
 		nexthop_notify(RTM_DELNEXTHOP, nh, nlinfo);
 
@@ -2513,6 +2517,10 @@ static int replace_nexthop_single(struct net *net, struct nexthop *old,
 		}
 	}
 
+	/* arp_project */
+	arp_gw_nexthop_joined(&newi->fib_nhc);
+	arp_gw_nexthop_left(&oldi->fib_nhc);
+
 	return 0;
 
 err_notify:
@@ -2712,6 +2720,8 @@ static int insert_nexthop(struct net *net, struct nexthop *new_nh,
 	rc = call_nexthop_notifiers(net, NEXTHOP_EVENT_REPLACE, new_nh, extack);
 	if (rc)
 		rb_erase(&new_nh->rb_node, &net->nexthop.rb_root);
+	else if (!new_nh->is_group)	/* arp_project */
+		arp_gw_nexthop_joined(&rtnl_dereference(new_nh->nh_info)->fib_nhc);
 
 out:
 	if (!rc) {

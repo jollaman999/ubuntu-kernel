@@ -1167,6 +1167,13 @@ struct arp_gw_rec {
 	 */
 	bool			unsettled;
 
+	/*
+	 * How many nexthops go through gw, under RTNL only. Each walk of
+	 * the routes counts them afresh, and in between they are counted
+	 * as they join and leave, see arp_gw_nexthop_joined().
+	 */
+	unsigned int		nexthops;
+
 	spinlock_t	lock;
 
 	/*
@@ -1932,6 +1939,63 @@ void arp_gw_routes_changed(struct net *net)
 	arp_gw_sync_later(net_generic(net, arp_gw_net_id));
 }
 
+/* The record of the gateway nhc goes through. Callers hold RTNL. */
+static struct arp_gw_rec *arp_gw_nexthop_rec(const struct fib_nh_common *nhc)
+{
+	struct arp_gw_dev *gd;
+	struct arp_gw_rec *rec;
+
+	ASSERT_RTNL();
+
+	if (nhc->nhc_gw_family != AF_INET || !nhc->nhc_gw.ipv4 ||
+	    !nhc->nhc_dev)
+		return NULL;
+
+	gd = arp_gw_dev_rtnl(nhc->nhc_dev);
+	if (!gd)
+		return NULL;
+
+	list_for_each_entry(rec, &gd->recs, list)
+		if (rec->gw == nhc->nhc_gw.ipv4)
+			return rec;
+
+	return NULL;
+}
+
+/*
+ * A nexthop is there now. The walk of the routes only sees what they are
+ * when it runs, so a gateway whose last nexthop left and came back since
+ * the last walk would look as if it had been routed all along, and a host
+ * moved to another network in that time would refuse the gateway it finds
+ * there. The count tells the two apart. It is kept rather than looking
+ * for another nexthop of the gateway as one leaves, since the device's
+ * list can hold a great many of other gateways ahead of it, and a flush
+ * would go through them again for every nexthop it removes.
+ *
+ * A record that is not routed is left to the walk, which marks it
+ * rejoined itself, see arp_gw_mark().
+ */
+void arp_gw_nexthop_joined(const struct fib_nh_common *nhc)
+{
+	struct arp_gw_rec *rec = arp_gw_nexthop_rec(nhc);
+
+	if (!rec || rec->nexthops++ || !rec->routed)
+		return;
+
+	spin_lock_bh(&rec->lock);
+	if (rec->protected)
+		rec->rejoined = true;
+	spin_unlock_bh(&rec->lock);
+}
+
+void arp_gw_nexthop_left(const struct fib_nh_common *nhc)
+{
+	struct arp_gw_rec *rec = arp_gw_nexthop_rec(nhc);
+
+	if (rec && rec->nexthops)
+		rec->nexthops--;
+}
+
 /*
  * arp_project_enable has just been turned on in a namespace. Whatever
  * the routes did while it was off went unfollowed, so the namespace is
@@ -1982,6 +2046,7 @@ struct arp_gw_pending {
 	struct list_head	list;
 	struct net_device	*dev;
 	__be32			gw;
+	unsigned int		nexthops;	/* seen so far */
 };
 
 /*
@@ -2051,6 +2116,7 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 		}
 
 		rec->seen = true;
+		rec->nexthops++;
 		if (!rec->routed) {
 			spin_lock_bh(&rec->lock);
 			if (rec->protected)
@@ -2066,8 +2132,10 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 	list_for_each_entry(p, &walk->pending, list) {
 		if (p->dev != dev)
 			continue;
-		if (p->gw == gw)
+		if (p->gw == gw) {
+			p->nexthops++;
 			return;
+		}
 		taken++;
 	}
 
@@ -2096,6 +2164,7 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 	}
 	p->dev = dev;
 	p->gw = gw;
+	p->nexthops = 1;
 	list_add_tail(&p->list, &walk->pending);
 	walk->npending++;
 }
@@ -2105,7 +2174,8 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
  * device already has ARP_GW_ROUTED_MAX gateways routed. Callers hold
  * RTNL.
  */
-static void arp_gw_make(struct net_device *dev, __be32 gw)
+static void arp_gw_make(struct net_device *dev, __be32 gw,
+			unsigned int nexthops)
 {
 	struct arp_gw_dev *gd = arp_gw_dev_rtnl(dev);
 	struct arp_gw_rec *rec;
@@ -2138,6 +2208,7 @@ static void arp_gw_make(struct net_device *dev, __be32 gw)
 
 	spin_lock_init(&rec->lock);
 	rec->gw = gw;
+	rec->nexthops = nexthops;
 	rec->seen = true;
 	rec->routed = true;
 	list_add_tail_rcu(&rec->list, &gd->recs);
@@ -2351,8 +2422,10 @@ static void arp_gw_sync_net(struct net *net)
 	for_each_netdev(net, dev) {
 		gd = arp_gw_dev_rtnl(dev);
 		if (gd)
-			list_for_each_entry(rec, &gd->recs, list)
+			list_for_each_entry(rec, &gd->recs, list) {
 				rec->seen = false;
+				rec->nexthops = 0;
+			}
 	}
 
 	for_each_netdev(net, dev) {
@@ -2362,7 +2435,7 @@ static void arp_gw_sync_net(struct net *net)
 	arp_gw_mark_nexthops(net, &walk);
 
 	list_for_each_entry_safe(p, tmp, &walk.pending, list) {
-		arp_gw_make(p->dev, p->gw);
+		arp_gw_make(p->dev, p->gw, p->nexthops);
 		if (arp_gw_has_rec(p->dev, p->gw))
 			made = true;
 		list_del(&p->list);
