@@ -5629,11 +5629,23 @@ static struct kobj_attribute clear_attacker_hwaddr_attr =
  * copied for each namespace, with data pointing at that namespace's
  * struct arp_gw_cfg and extra1 at its struct arp_gw_net.
  *
+ * net_ctl_permissions() lets CAP_NET_ADMIN over the namespace write
+ * whatever the uid, but leaves uid 0 the mode when it does not have that,
+ * so a write asks for it here, as that of ip_forward does and as
+ * /sys/kernel/arp_project does over the host. Reading stays as the mode
+ * says.
+ *
  * The proc_do*vec_minmax() helpers return 0 for a write they took no
  * value from, an empty one or one past the start of the file. So each
  * handler starts a write from a value that cannot be written, and one
  * that is still there afterwards means there is nothing to do.
  */
+static bool arp_gw_sysctl_allowed(const struct arp_gw_net *agn, int dir)
+{
+	return !SYSCTL_USER_TO_KERN(dir) ||
+	       ns_capable(agn->net->user_ns, CAP_NET_ADMIN);
+}
+
 static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 			      void *buffer, size_t *lenp, loff_t *ppos)
 {
@@ -5647,6 +5659,9 @@ static int arp_gw_sysctl_flag(const struct ctl_table *table, int dir,
 		.extra2	= SYSCTL_ONE,
 	};
 	int rc;
+
+	if (!arp_gw_sysctl_allowed(agn, dir))
+		return -EPERM;
 
 	rc = proc_dointvec_minmax(&tmp, dir, buffer, lenp, ppos);
 	if (rc || !SYSCTL_USER_TO_KERN(dir))
@@ -5688,6 +5703,9 @@ static int arp_gw_sysctl_timeout(const struct ctl_table *table, int dir,
 	};
 	int rc;
 
+	if (!arp_gw_sysctl_allowed(agn, dir))
+		return -EPERM;
+
 	rc = proc_douintvec_minmax(&tmp, dir, buffer, lenp, ppos);
 	if (rc || !SYSCTL_USER_TO_KERN(dir))
 		return rc;
@@ -5719,7 +5737,7 @@ static int arp_gw_sysctl_clear(const struct ctl_table *table, int dir,
 	};
 	int rc;
 
-	if (!SYSCTL_USER_TO_KERN(dir))
+	if (!SYSCTL_USER_TO_KERN(dir) || !arp_gw_sysctl_allowed(agn, dir))
 		return -EPERM;
 
 	rc = proc_dointvec_minmax(&tmp, dir, buffer, lenp, ppos);
