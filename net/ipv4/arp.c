@@ -3583,7 +3583,10 @@ static bool arp_gw_is_protected(const struct net_device *dev,
 	return found;
 }
 
-/* Drop the gateway entry when it is holding the address we just blocked. */
+/*
+ * Drop the gateway entry when it is holding the address we just blocked,
+ * unless it is one arp_gw_entry_kept() names.
+ */
 static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 			      const unsigned char *hwaddr)
 {
@@ -3605,9 +3608,14 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 	 * for a packet off the link to undo. The entry can change between
 	 * the comparison above and the update, the real gateway's answer
 	 * landing in between, so the update compares again under the
-	 * entry's lock and leaves an entry that moved on alone.
+	 * entry's lock and leaves an entry that moved on alone. An
+	 * extern_valid entry neigh_update() would fail, so that one is not
+	 * handed to it. Its refresh only ever asks the address it holds,
+	 * and it would stay on the blocked one for good, so the link is
+	 * asked for it, and the gateway's answer moves it.
 	 */
-	if (!neigh_update(n, hwaddr, NUD_FAILED,
+	if (!arp_gw_entry_kept(n, READ_ONCE(n->nud_state)) &&
+	    !neigh_update(n, hwaddr, NUD_FAILED,
 			  NEIGH_UPDATE_F_OVERRIDE | NEIGH_UPDATE_F_IF_LLADDR,
 			  0)) {
 		trace_arp_gw_verdict(dev, gw, ha, "ENTRY_DROPPED");
@@ -3619,12 +3627,17 @@ static void arp_gw_drop_entry(struct net_device *dev, __be32 gw,
 			      ARP_GW_WHERE "\n"),
 			      __func__, dev->name, &gw,
 			      arp_log_tag(dev_net(dev)));
-	} else if (READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP))
+	} else if (arp_gw_entry_kept(n, READ_ONCE(n->nud_state))) {
 		arp_ns_info_verdict(dev_net(dev), ARP_PROJECT
-			"%s: gateway entry holding %*phC is static, left in place"
+			"%s: gateway entry holding %*phC is %s, left in place"
 			ARP_GW_WHERE "\n",
 			__func__, dev->addr_len, hwaddr,
+			READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP) ?
+			"static" : "extern_valid",
 			dev->name, &gw, arp_log_tag(dev_net(dev)));
+		if (!(READ_ONCE(n->nud_state) & (NUD_PERMANENT | NUD_NOARP)))
+			arp_gw_ask_link(dev, gw);
+	}
 
 out:
 	neigh_release(n);
