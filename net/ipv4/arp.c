@@ -3536,6 +3536,7 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	bool asks_for_gw;
 	bool deny = false;
 	__be32 gw = sip;
+	bool again;
 
 	/* Only a packet from a gateway, or a request for one, is looked at. */
 	rec = arp_gw_find(dev, sip);
@@ -3549,6 +3550,13 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 			dev->addr_len, sha, arp_log_tag(dev_net(dev)));
 
 	trusted = arp_sha_matches_link(skb, sha);
+
+	/*
+	 * A request held for proxy_delay comes through here a second time
+	 * when it is answered. It is judged again, the table must not take
+	 * it now either, but it is still the one packet the counters have.
+	 */
+	again = NEIGH_CB(skb)->flags & LOCALLY_ENQUEUED;
 
 	/*
 	 * A reply addressed to this host is what an answer to the unicast
@@ -3573,7 +3581,8 @@ static bool arp_gw_check(const struct sk_buff *skb, struct net_device *dev,
 	if (arp_is_attacker(dev, sha)) {
 		if (!arp_gw_is_protected(dev, sha)) {
 			trace_arp_gw_verdict(dev, gw, sha, "BLOCKED");
-			arp_gw_count(dev, LINUX_MIB_ARPGWBLOCKED);
+			if (!again)
+				arp_gw_count(dev, LINUX_MIB_ARPGWBLOCKED);
 			arp_ns_info_ratelimited(dev_net(dev), ARP_PROJECT
 				"%s: %*phC was detected as an attacker!"
 				ARP_GW_WHERE "\n",
@@ -3715,7 +3724,8 @@ decided:
 	if (!deny)
 		return false;
 
-	arp_gw_count(dev, LINUX_MIB_ARPGWREFUSED);
+	if (!again)
+		arp_gw_count(dev, LINUX_MIB_ARPGWREFUSED);
 
 	return is_reply ? ARP_CFG(dev_net(dev), ignore_by_reply) :
 			  ARP_CFG(dev_net(dev), ignore_by_request);
