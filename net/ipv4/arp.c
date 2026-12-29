@@ -1653,6 +1653,23 @@ static void __arp_gw_alts_clear(struct arp_gw_rec *rec)
 	memset(rec->alt_hwaddr, 0, sizeof(rec->alt_hwaddr));
 }
 
+/*
+ * A route goes through the gateway again after none did. A refusal from
+ * before that is let go with it: it was judged without the rejoin, so
+ * the new network's gateway, if it was already heard while the old route
+ * was still there, would stay refused for the rest of ARP_VERIFY_HOLDOFF
+ * without ever being judged on it. Callers hold RTNL.
+ */
+static void arp_gw_rejoin(struct arp_gw_rec *rec)
+{
+	spin_lock_bh(&rec->lock);
+	if (rec->protected) {
+		rec->rejoined = true;
+		rec->refused = false;
+	}
+	spin_unlock_bh(&rec->lock);
+}
+
 static void arp_gw_forget_recs(struct arp_gw_dev *gd)
 {
 	struct arp_gw_rec *rec;
@@ -1992,13 +2009,8 @@ void arp_gw_nexthop_joined(const struct fib_nh_common *nhc)
 {
 	struct arp_gw_rec *rec = arp_gw_nexthop_rec(nhc);
 
-	if (!rec || rec->nexthops++ || !rec->routed)
-		return;
-
-	spin_lock_bh(&rec->lock);
-	if (rec->protected)
-		rec->rejoined = true;
-	spin_unlock_bh(&rec->lock);
+	if (rec && !rec->nexthops++ && rec->routed)
+		arp_gw_rejoin(rec);
 }
 
 void arp_gw_nexthop_left(const struct fib_nh_common *nhc)
@@ -2131,10 +2143,7 @@ static void arp_gw_mark(struct net_device *dev, __be32 gw, void *arg)
 		rec->seen = true;
 		rec->nexthops++;
 		if (!rec->routed) {
-			spin_lock_bh(&rec->lock);
-			if (rec->protected)
-				rec->rejoined = true;
-			spin_unlock_bh(&rec->lock);
+			arp_gw_rejoin(rec);
 			WRITE_ONCE(rec->routed, true);
 			arp_gw_unsettled(dev, rec);
 			arp_gw_recheck_entry(dev, rec);
