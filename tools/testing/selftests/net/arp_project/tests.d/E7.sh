@@ -4,13 +4,17 @@
 # Sourced by arp_project_tests.sh with ARPT=E7.
 
 # Have the claimant at answer v's broadcast for the gateway as MAC and
-# every probe of the verification that opens, until the verdict is in.
-claim_as() { # claim_as MAC SECS
-	setmac "$1"
-	ip netns exec at $SEND answer eth0 10.0.0.1 "$2" >/dev/null &
+# every probe of the verification that opens, until COMMAND sees the verdict.
+claim_as() { # claim_as MAC COMMAND...
+	local at
+	setmac "$1"; shift
+	ip netns exec at $SEND answer eth0 10.0.0.1 60 >/dev/null &
+	at=$!
 	answer_ready
 	resolve 10.0.0.1
-	wait
+	wait_for 30 "$@"
+	sleep 0.5
+	stop $at
 }
 
 altn() { awk '$2 == "10.0.0.1"' $AP/alt_gw_hwaddr | wc -l; }
@@ -25,15 +29,15 @@ resolve 10.0.0.1
 sleep 0.3
 T21S=$(date +%s)
 for k in 1 2 3 4 5 6 7 8; do
-	claim_as 02:00:00:00:07:0$k 5.5
+	claim_as 02:00:00:00:07:0$k accepted 02:00:00:00:07:0$k
 done
 N8=$(altn)
 ACC=$(klog | grep -c 'also answers for the gateway, accepting it as another gateway port')
 Y=02:00:00:00:07:09
-claim_as $Y 5.5
+claim_as $Y logged "$Y answers for the gateway too, but all 8 further ports are taken; refused"
 N9=$(altn)
 P1=$(klog | grep -c "$Y is claiming the gateway, probing both")
-claim_as $Y 5.5
+claim_as $Y logged "$Y stays refused for the gateway, not verifying it again yet"
 P2=$(klog | grep -c "$Y is claiming the gateway, probing both")
 T21E=$(date +%s)
 P=$(prot 10.0.0.1)

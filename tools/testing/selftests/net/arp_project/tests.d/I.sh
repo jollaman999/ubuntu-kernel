@@ -6,7 +6,7 @@
 # turning allow_multi_gw_hwaddr off must drop the ports it let in.
 # Sourced by arp_project_tests.sh with ARPT=I.
 #
-#   riN  a namespace of its own per timing, veth ra/rb inside it,
+#   riN, rjN  a namespace of its own per timing, veth ra/rb inside it,
 #        ra 10.9.0.2/16, routes through 10.9.1.1 .. 10.9.1.64
 
 # addroutes NS N: N /32 routes, each with its own metric so that each is a
@@ -29,19 +29,28 @@ addroutes() {
 	echo $(( (t1 - t0) / 1000000 ))
 }
 
-# T29a time to add N and 2N routes, protection on and off
+# T29a time to add N and 2N routes, protection on and off. Another load on
+# the host only ever adds time, so each is the shortest of three.
+t29_time() { # t29_time N: sets TA and TB for N and 2N, SA and SB to all three
+	local k t
+	TA= TB= SA= SB=
+	for k in 1 2 3; do
+		t=$(addroutes ri$k "$1"); ip netns del ri$k; sleep 3
+		SA="$SA $t"; [ -n "$TA" ] && [ "$TA" -le "$t" ] || TA=$t
+		t=$(addroutes rj$k $((2 * $1))); ip netns del rj$k; sleep 3
+		SB="$SB $t"; [ -n "$TB" ] && [ "$TB" -le "$t" ] || TB=$t
+	done
+}
 clearlog
 reset_state
 N=10000
-E1A=$(addroutes ri1 $N); ip netns del ri1; sleep 3
-E1B=$(addroutes ri2 $((2 * N))); ip netns del ri2; sleep 3
+t29_time $N; E1A=$TA; E1B=$TB; S1A=$SA; S1B=$SB
 echo 0 > $AP/arp_project_enable
-E0A=$(addroutes ri3 $N); ip netns del ri3; sleep 3
-E0B=$(addroutes ri4 $((2 * N))); ip netns del ri4; sleep 3
+t29_time $N; E0A=$TA; E0B=$TB; S0A=$SA; S0B=$SB
 R1=$(awk -v a=$E1A -v b=$E1B 'BEGIN { printf "%.2f", b / a }')
 R0=$(awk -v a=$E0A -v b=$E0B 'BEGIN { printf "%.2f", b / a }')
-say "T29a enable=1: $N routes ${E1A}ms, $((2 * N)) routes ${E1B}ms, ratio $R1"
-say "T29a enable=0: $N routes ${E0A}ms, $((2 * N)) routes ${E0B}ms, ratio $R0"
+say "T29a enable=1: $N routes ${E1A}ms, $((2 * N)) routes ${E1B}ms, ratio $R1 (of$S1A,$S1B)"
+say "T29a enable=0: $N routes ${E0A}ms, $((2 * N)) routes ${E0B}ms, ratio $R0 (of$S0A,$S0B)"
 check 29a "adding routes grows linearly with protection on and off (2N/N <= 2.5)" \
 	awk -v r1=$R1 -v r0=$R0 'BEGIN { exit !(r1 <= 2.5 && r0 <= 2.5) }'
 

@@ -20,7 +20,7 @@ rejoin() {
 	sleep 1
 }
 
-# Put v back the way run-tests.sh left it, with g1 protected.
+# Put v back the way arp_project_tests.sh left it, with g1 protected.
 restore_v() {
 	ip -n v addr replace 10.0.2.200/24 dev eth0
 	ip -n v route replace default via 10.0.0.1

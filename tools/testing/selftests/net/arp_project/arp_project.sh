@@ -10,14 +10,18 @@
 # namespace of the machine, and clears the protected and blocked
 # addresses there, so run it on a test machine or in a VM, not on a host
 # whose own gateway protection matters. The settings are put back to
-# their defaults afterwards. It takes 10 to 20 minutes.
+# their defaults afterwards. V and T of tests.d/ also write the settings of
+# the initial network namespace, and V adds a veth pair there for a while.
+# All of it takes 40 to 60 minutes.
 #
 # ARPT="A B" runs only those of tests.d/ after the basic ones.
 
 KSFT_SKIP=4
 HERE=$(cd "$(dirname "$0")" && pwd)
 AP=/sys/kernel/arp_project
-NAMESPACES="v g1 g2 at gm gb fx fg fa gx sv sa sw nq nn ri1 ri2 ri3 ri4 qn"
+NAMESPACES="v g1 g2 at gm gb fx fg fa gx sv sa sw1 sw2 sw3 nq nn qn
+	ri1 ri2 ri3 rj1 rj2 rj3 tsp tsg vsp vsg xf xn xh xm xs xl $(seq -s ' ' -f 'xw%g' 30)"
+FAILSLAB=/sys/kernel/debug/failslab
 
 if [ "$(id -u)" != 0 ]; then
 	echo "SKIP: needs root"
@@ -27,7 +31,7 @@ if [ ! -d $AP ]; then
 	echo "SKIP: this kernel has no arp_project"
 	exit $KSFT_SKIP
 fi
-for t in ip python3 sysctl; do
+for t in ip nsenter nstat pgrep ping python3 setpriv sysctl taskset; do
 	if ! command -v $t >/dev/null; then
 		echo "SKIP: $t not found"
 		exit $KSFT_SKIP
@@ -46,6 +50,7 @@ cleanup() {
 	for n in $NAMESPACES; do
 		[ -e /run/netns/$n ] && ip netns del $n
 	done
+	[ -e $FAILSLAB/probability ] && echo 0 > $FAILSLAB/probability
 	echo 1 > $AP/arp_project_enable
 	echo 0 > $AP/print_arp_info
 	echo 1 > $AP/ignore_gw_update_by_request

@@ -29,13 +29,28 @@ macof() { cat "/sys/class/net/$1/address" 2>/dev/null || ip -n "$1" -br link sho
 nsmac() { ip -n "$1" -br link show eth0 | awk '{print $3}'; }
 prot() { awk -v gw="$1" '$2 == gw {print $3}' $AP/protected_gw_hwaddr; }
 neighmac() { ip -n v neigh show "$1" dev eth0 | awk '{for (i=1;i<=NF;i++) if ($i=="lladdr") print $(i+1)}'; }
-resolve() { ip -n v neigh del "$1" dev eth0 2>/dev/null; ip netns exec v ping -c1 -W1 "$1" >/dev/null 2>&1; }
+# A gateway asks for v by unicast 5 s after v last pinged it. Landing between
+# the del and the ping, that request puts the entry back as STALE, and the
+# ping then broadcasts nothing and leaves it in DELAY: start over.
+resolve() {
+	local i
+	for i in 1 2 3 4 5; do
+		ip -n v neigh del "$1" dev eth0 2>/dev/null
+		ip netns exec v ping -c1 -W1 "$1" >/dev/null 2>&1
+		ip -n v neigh show "$1" dev eth0 | grep -q DELAY || return 0
+	done
+	echo "resolve: no broadcast for $1 in $i tries" >&2
+}
 logged() { klog | grep -q -- "$1"; }
 # The kernel log since the last clearlog. The log is not cleared, so it
-# stays whole for whoever reads it after the test.
-clearlog() { KLOG_FROM=$(dmesg | wc -l); export KLOG_FROM; }
-klog() { dmesg | tail -n +$((KLOG_FROM + 1)); }
+# stays whole for whoever reads it after the test. KLOG_FROM is the line it
+# ended with then. When that one has been overwritten, all there is came later.
+clearlog() { KLOG_FROM=$(dmesg | tail -n 1); export KLOG_FROM; }
+klog() { dmesg | awk '{ l[n++] = $0 } $0 == ENVIRON["KLOG_FROM"] { n = 0 } END { for (i = 0; i < n; i++) print l[i] }'; }
 export -f klog
+# in_init_net COMMAND...: run COMMAND in the initial network namespace, that
+# of pid 1.
+in_init_net() { nsenter --net=/proc/1/ns/net "$@"; }
 setmac() { ip -n at link set eth0 address "$1"; }
 # After "ip netns exec NS send.py answer ... &" (or anything that calls
 # send.ready()): wait until the answering socket is up, at most 5 s.
@@ -49,6 +64,19 @@ answer_ready() {
 	done
 	echo "answer_ready: pid $! not ready after 5s"
 }
+# wait_for SECS COMMAND...: until COMMAND succeeds, at most SECS seconds.
+wait_for() {
+	local end=$((SECONDS + $1)); shift
+	until "$@"; do
+		[ $SECONDS -lt $end ] || return 1
+		sleep 0.2
+	done
+}
+# A claimant answers until it is stopped once its verdict is in: how long a
+# verification takes on a loaded host is not known beforehand.
+blocked() { grep -q "$1" $AP/detected_attacker_hwaddr; }
+accepted() { grep -q "$1" $AP/alt_gw_hwaddr; }
+stop() { kill "$@" 2>/dev/null; wait "$@" 2>/dev/null; }
 reset_state() {
 	echo 1 > $AP/clear_attacker_hwaddr
 	echo 1 > $AP/clear_gw_hwaddr
@@ -399,7 +427,7 @@ ip netns exec v sysctl -qw net.ipv4.ip_forward=0
 ip -n v link del dm0
 
 # Extra tests, ARPT="A B" -> tests.d/A.sh tests.d/B.sh; all of them by default
-for t in ${ARPT-A B E7 D J F C G I H K R O P N S U Q L}; do
+for t in ${ARPT-A B E7 D J F C G I H K R O P N S U Q L M T V W X Y Z}; do
 	# shellcheck source=/dev/null
 	if [ -f "$HERE/tests.d/$t.sh" ]; then . "$HERE/tests.d/$t.sh"; else no "x-$t" "tests.d/$t.sh missing"; fi
 done

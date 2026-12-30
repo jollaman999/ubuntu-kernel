@@ -15,10 +15,13 @@ clearlog
 reset_state
 resolve 10.0.0.1
 Y=02:00:00:00:00:25; setmac $Y
-ip netns exec at $SEND answer eth0 10.0.0.1 8 10.0.0.2 >/dev/null &
+ip netns exec at $SEND answer eth0 10.0.0.1 60 10.0.0.2 >/dev/null &
+AT=$!
 answer_ready
 resolve 10.0.0.1
-wait
+wait_for 30 accepted $Y
+stop $AT
+sleep 0.5
 ACC=$(grep -c "$Y" $AP/alt_gw_hwaddr)
 ip -n v neigh replace 10.0.0.1 lladdr $Y dev eth0 nud permanent
 B=$(ip -n v neigh show 10.0.0.1 dev eth0)
@@ -36,11 +39,16 @@ resolve 10.0.0.1
 # T25b the same with an ordinary entry, which is kept as well since task D
 clearlog
 Y=02:00:00:00:00:5b; setmac $Y
-ip netns exec at $SEND answer eth0 10.0.0.1 8 10.0.0.2 >/dev/null &
+ip netns exec at $SEND answer eth0 10.0.0.1 60 10.0.0.2 >/dev/null &
+AT=$!
 answer_ready
 resolve 10.0.0.1
-wait
+wait_for 30 accepted $Y
+stop $AT
+sleep 0.5
 ACC=$(grep -c "$Y" $AP/alt_gw_hwaddr)
+# g1 first, or a request of its own moves the entry back to it
+ip -n g1 neigh del 10.0.0.2 dev eth0 2>/dev/null
 ip -n v neigh replace 10.0.0.1 lladdr $Y dev eth0 nud reachable
 B=$(ip -n v neigh show 10.0.0.1 dev eth0)
 ip netns exec at $SEND send eth0 reply $Y 10.0.0.1 "$VMAC" 10.0.0.2 "$VMAC"
@@ -57,12 +65,14 @@ resolve 10.0.0.1
 clearlog
 echo 0 > $AP/allow_multi_gw_hwaddr
 Z=02:00:00:00:00:a5; setmac $Z
-ip netns exec at $SEND answer eth0 10.0.0.1 8 10.0.0.2 >/dev/null &
+ip netns exec at $SEND answer eth0 10.0.0.1 60 10.0.0.2 >/dev/null &
+AT=$!
 answer_ready
 resolve 10.0.0.1
 ip -n v neigh replace 10.0.0.1 lladdr $Z dev eth0 nud permanent
 B=$(ip -n v neigh show 10.0.0.1 dev eth0)
-wait
+wait_for 30 blocked $Z
+stop $AT
 sleep 0.5
 S=$(ip -n v neigh show 10.0.0.1 dev eth0)
 say "before verdict [$B] after [$S]"
@@ -80,19 +90,22 @@ reset_state
 X=02:00:00:00:00:26; setmac $X
 ip -n g2 link set eth0 arp off
 echo 1 > $AP/clear_gw_hwaddr
-ip netns exec at $SEND answer eth0 10.0.0.254 2 >/dev/null &
+ip netns exec at $SEND answer eth0 10.0.0.254 60 >/dev/null &
+AT=$!
 answer_ready
 resolve 10.0.0.254
-wait
+stop $AT
 P1=$(prot 10.0.0.254)
 resolve 10.0.0.1
 ip -n v route del 192.168.50.0/24 via 10.0.0.254
 sleep 1
 echo 0 > $AP/allow_multi_gw_hwaddr
-ip netns exec at $SEND answer eth0 10.0.0.1 8 10.0.0.2 >/dev/null &
+ip netns exec at $SEND answer eth0 10.0.0.1 60 10.0.0.2 >/dev/null &
+AT=$!
 answer_ready
 resolve 10.0.0.1
-wait
+wait_for 30 blocked $X
+stop $AT
 sleep 0.5
 B1=$(grep -c "$X" $AP/detected_attacker_hwaddr)
 ip -n v route add 192.168.50.0/24 via 10.0.0.254

@@ -57,7 +57,7 @@ def sock(iface):
 
 
 def ready():
-    """Tell the test the socket is up: run-tests.sh answer_ready waits for this."""
+    """Tell the test the socket is up: arp_project_tests.sh answer_ready waits for this."""
     open(f"/tmp/answer.ready.{os.getpid()}", "w").close()
 
 
