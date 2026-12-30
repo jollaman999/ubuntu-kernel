@@ -235,13 +235,23 @@ sleep 1.5
 rmdir $X_CG/x78
 
 # T78a: at memory.max with nothing to reclaim, 60 gateways do not all get a
-# record. Once the limit is raised they do, with no route changing.
+# record. Once the limit is raised they do, with no route changing. Memory
+# is charged ahead 64 pages at a time on each CPU, room for the 60 and more
+# without the debug options: 1200 gateways on other devices use that up first.
 clearlog
 mkdir $X_CG/x78a
 [ -e $X_CG/x78a/memory.swap.max ] && echo 0 > $X_CG/x78a/memory.swap.max
 # on a tmpfs, as the page cache of a disk would be reclaimed
 [ "$(stat -f -c %T /tmp)" = tmpfs ] && X_PIN=/tmp/t78a.pin || X_PIN=/dev/shm/t78a.pin
 (echo $BASHPID > $X_CG/x78a/cgroup.procs; mkns xm 10.0.2.201/24)
+for d in $(seq 1 20); do
+	ip -n xm link add x$d type veth peer name y$d
+	ip -n xm link set x$d up
+	ip -n xm link set y$d up
+	for i in $(seq 1 60); do
+		echo "route add 203.0.113.$i via 198.51.100.$i dev x$d onlink metric $d"
+	done >> /tmp/t78a.fill
+done
 sleep 1.5
 sh -c "echo \$\$ > $X_CG/x78a/cgroup.procs; exec head -c 32M /dev/zero" > $X_PIN
 echo 16M > $X_CG/x78a/memory.max
@@ -250,6 +260,8 @@ sleep 1000 &
 XK=$!
 sleep 0.5
 echo $XK > $X_CG/x78a/cgroup.procs
+ip -n xm -batch /tmp/t78a.fill
+sleep 3
 for i in $(seq 1 60); do echo "route add 10.240.$i.0/24 via 10.0.2.$i"; done > /tmp/t78a.batch
 ip -n xm -batch /tmp/t78a.batch
 sleep 4
@@ -259,7 +271,7 @@ x_prot() {
 	ip netns exec xm grep -c ' 10\.0\.2\.' /proc/net/arp_project/protected_gw
 }
 X1=$(x_prot)
-N=$(klog | grep -c 'no memory for gateway 10.0.2.* of eth0, trying again later')
+N=$(klog | grep -c 'no memory for gateway .*, trying again later')
 OOM=$(klog | grep -c 'kworker.*invoked oom-killer')
 OK=$(awk '$1 == "oom_kill" {print $2}' $X_CG/x78a/memory.events)
 XA=0; kill -0 $XK 2>/dev/null && XA=1
